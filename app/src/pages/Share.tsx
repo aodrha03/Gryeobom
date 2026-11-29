@@ -1,6 +1,7 @@
 import EmptyDoodle from '../components/EmptyDoodle'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router'
+import ErrNote from '../components/ErrNote'
 import { useNavigate } from '../nav'
 import { api, shareBase, type GroupSummary } from '../api'
 import { downloadCsv, newsSeen, useLabs } from '../labs'
@@ -147,9 +148,8 @@ function GroupsHub() {
   // 내가 담당자인 동아리 — 그 동아리에 묶인 모임은 동아리 아래에 모아 보인다
   const [orgs, setOrgs] = useState<{ id: string; name: string; groupIds: string[] }[]>([])
 
-  useEffect(() => {
-    api.groups().then(setGroups, (e) => setErr(e.message))
-  }, [])
+  const load = () => { setErr(''); api.groups().then(setGroups, (e) => setErr(e.message)) }
+  useEffect(() => { load() }, [])
   useEffect(() => {
     if (labsOrg) api.myOrgsLite().then(setOrgs, () => {})
   }, [labsOrg])
@@ -170,7 +170,7 @@ function GroupsHub() {
   return (
     <section className="section-tight">
       <h2 className="section-title">나의 모임 {active.length > 0 && <small className="muted">{active.length}</small>}</h2>
-      {err && <p className="alert" role="alert">{err}</p>}
+      <ErrNote err={err} onRetry={load} />
       {groups === null ? (
         <p className="muted serif is-loading">불러오는 중이에요…</p>
       ) : active.length ? (
@@ -272,7 +272,7 @@ function BulkGroups({ onDone }: { onDone: () => void }) {
   }
   return (
     <details className="card bulk-groups">
-      <summary><strong>여러 모임 한 번에 만들기</strong> <small className="muted">기관 · 반 단위</small></summary>
+      <summary><strong>여러 모임 한 번에 만들기</strong> <small className="muted">동아리 · 반 단위</small></summary>
       <p className="small">교실에서 종이로 먼저 해 보려면 <Link to="/worksheet">종이 활동지 인쇄</Link> 를 써 보세요.</p>
       <p className="muted small">한 줄에 모임 이름 하나씩(이름은 30자까지), 30개까지. 만든 사람이 모든 모임의 모임장이 돼요.</p>
       <label className="field">
@@ -283,7 +283,7 @@ function BulkGroups({ onDone }: { onDone: () => void }) {
         <span className="field-label">모임 소개 <em>(선택 · 모두 같게)</em> <small className="muted">{intro.length}/200</small></span>
         <input value={intro} maxLength={200} onChange={(e) => setIntro(e.target.value)} />
       </label>
-      {err && <p className="alert" role="alert">{err}</p>}
+      <ErrNote err={err} />
       <button type="button" className="btn btn-primary" disabled={!list.length || list.length > 30 || busy} onClick={go}>{busy ? '만드는 중…' : `${list.length}개 만들기`}</button>
       {made && (
         <div className="codes-sheet">

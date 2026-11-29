@@ -1,16 +1,17 @@
 import { POLICY_DATE } from './Legal'
 import { confirmDialog } from '../components/confirm'
 import CountUp from '../components/CountUp'
-import { isValidElement, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactElement, type ReactNode } from 'react'
+import { isValidElement, useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type ReactElement, type ReactNode } from 'react'
 import { downloadCsv, labOn, useLabs } from '../labs'
 import { FLAGS, OFFICIAL, type Flag } from '../flags'
 import type { DevChange, DevRelease, Scope } from '../devlog'
-import { api, REPORT_REASONS, shareBase, siteConfig, type AdminBlock, type AdminHealth, type PrivacyRequest, type AdminStats, type StatKey, type AdminOrg, type AdminGroup, type AdminLink, type AdminLogin, type AdminOverview, type AdminReport, type AdminUser, type AdminNotice, type SiteConfig } from '../api'
+import { api, REPORT_REASONS, shareBase, siteConfig, type AdminSession, type AdminBlock, type AdminHealth, type PrivacyRequest, type AdminStats, type StatKey, type AdminOrg, type AdminGroup, type AdminLink, type AdminLogin, type AdminOverview, type AdminReport, type AdminUser, type AdminNotice, type SiteConfig } from '../api'
 import LifeGraph from '../components/LifeGraph'
 import { NOW_QUESTIONS, questionsFor, lineColorOf, presetLabel, rangeLabel, scoreWord, signed, timeLabel } from '../content'
 import { formatDate, graphPoints, graphTitle, sortEntries } from '../store'
 import { GroupInfoForm } from './GroupPage'
 import { Md } from '../md'
+import NearLimit from '../components/NearLimit'
 
 type State = 'loading' | 'off' | 'login' | 'in'
 type Tab = 'home' | 'reports' | 'notice' | 'flags' | 'inquiries' | 'orgs' | 'dormant' | 'errors' | 'devlog' | 'server' | 'blocks' | 'privacy' | 'admins' | 'users' | 'groups' | 'posts' | 'links' | 'logins' | 'settings' | 'backup'
@@ -42,10 +43,10 @@ const TAB_INFO: Record<Tab, [string, string]> = {
 }
 /** 왼쪽 메뉴: 묶음 → [메뉴 이름, 그 안의 화면들]. 화면이 둘 이상이면 위에 작은 탭으로 */
 const NAV: [string, [string, Tab[]][]][] = [
-  ['운영', [['한눈에', ['home']], ['신고 · 문의', ['reports', 'inquiries']], ['공지 · 점검', ['notice']]]],
+  ['매일', [['한눈에', ['home']], ['신고 · 문의', ['reports', 'inquiries']], ['공지 · 점검', ['notice']]]],
   ['사람 · 모임', [['사람', ['users']], ['모임', ['groups']], ['나눈 것', ['posts', 'links']], ['동아리', ['orgs']]]],
-  ['개인정보 · 보안', [['개인정보', ['privacy', 'dormant']], ['접속 · 차단', ['logins', 'blocks']], ['오류', ['errors']]]],
-  ['서버 · 설정', [['서버 · 백업', ['server', 'backup']], ['설정', ['settings', 'flags', 'admins']]]],
+  ['지키기', [['개인정보', ['privacy', 'dormant']], ['접속 · 차단', ['logins', 'blocks']], ['오류', ['errors']]]],
+  ['서버', [['서버 · 백업', ['server', 'backup']], ['설정', ['settings', 'flags', 'admins']]]],
   ['개발', [['변경 내역', ['devlog']]]],
 ]
 /** 실험 기능이 켜졌을 때만 보이는 화면 */
@@ -117,6 +118,14 @@ export default function AdminPage() {
     return t && ALL_TABS.includes(t) ? t : 'home'
   })
   const [q, setQ] = useState('')
+  // 1.3.2 D안: 어디든 찾기 — 메뉴 · 사람 · 모임을 한 칸에서 (Ctrl/⌘+K)
+  const [find, setFind] = useState('')
+  const findRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); findRef.current?.focus(); findRef.current?.select() } }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   // 펼쳐 보는 것: 한 사람의 모든 기록, 또는 모임 하나
   const [view, setView] = useState<{ kind: 'user'; user: AdminUser } | { kind: 'group'; group: AdminGroup } | null>(null)
   const open = async (fn: () => Promise<NonNullable<typeof view>>) => {
@@ -183,82 +192,64 @@ export default function AdminPage() {
   }
 
   if (state === 'loading') return <p className="container page loading serif">확인하는 중이에요…</p>
-  if (state === 'off') {
-    return (
-      <section className="container page empty-state">
-        <p className="eyebrow en">ADMIN</p>
-        <h1 className="page-title">관리자 기능이 꺼져 있어요</h1>
-        <p className="muted">서버의 <code>.env</code> 에 <code>ADMIN_ID</code> · <code>ADMIN_PASSWORD</code>(12자 이상)를 정하고 다시 시작해 주세요.</p>
-      </section>
-    )
-  }
-  // 실험(로그인 하나로): 그려봄 로그인 → 관리자 비밀번호로 한 번 더 확인
-  const ol = me.oneLogin
-  if (state === 'login' && ol && !ol.user) {
-    return (
-      <section className="container page auth-page">
-        <header className="page-head">
-          <div>
-            <p className="eyebrow en">ADMIN</p>
-            <h1 className="page-title">먼저 로그인해 주세요</h1>
-            <p className="muted">관리자도 그려봄 계정으로 들어와요. 로그인한 뒤 관리자 비밀번호로 한 번 더 확인해요.</p>
+  // 1.3.2 D안: 들어오기 전 화면 셋(꺼짐 · 먼저 로그인 · 확인/로그인)을 한 틀로 — 왼쪽 어두운 판 + 오른쪽 양식
+  if (state !== 'in') {
+    const ol = me.oneLogin
+    const field = (e: ChangeEvent<HTMLInputElement>, k: 'id' | 'password') => setForm({ ...form, [k]: e.target.value })
+    const gate = (title: string, lead: ReactNode, body: ReactNode) => (
+      <section className="admin-gate">
+        <h1 className="sr-only">그려봄 운영</h1>
+        <aside className="admin-gate-side">
+          <a href="/" className="admin-gate-brand serif" title="사이트로">그려봄</a>
+          <p className="admin-gate-sub">운영 · {location.host}</p>
+          {/* 인생 선 하나 — 사이트의 그래프처럼 천천히 그려져요 */}
+          <svg className="admin-gate-art" viewBox="0 0 360 180" aria-hidden="true">
+            <path className="art-area" d="M10 120 C50 60 80 140 120 90 S190 40 230 80 S300 150 350 60 V180 H10 Z" />
+            <path className="art-line" d="M10 120 C50 60 80 140 120 90 S190 40 230 80 S300 150 350 60" pathLength={1} />
+            {[[10, 120], [120, 90], [230, 80], [350, 60]].map(([x, y], i) => <circle key={i} className="art-dot" style={{ animationDelay: `${0.5 + i * 0.5}s` }} cx={x} cy={y} r="5" />)}
+          </svg>
+          <p className="admin-gate-hello serif">{(() => { const h = new Date().getHours(); return h < 5 ? '늦은 밤이에요.' : h < 12 ? '좋은 아침이에요.' : h < 18 ? '좋은 오후예요.' : '좋은 저녁이에요.' })()}<br />선 하나에 마음 하나, 오늘도 조용히 지켜봐 주세요.</p>
+          <p className="admin-gate-date">{new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })}</p>
+          <ul className="admin-gate-notes">
+            <li>회원의 회고 · 그때의 마음은 관리자에게도 보이지 않아요.</li>
+            <li>관리자 로그인 시도는 접속 기록에 남아요.</li>
+            <li>확인은 30분 동안, 쓰는 동안에는 이어져요.</li>
+          </ul>
+          <div className="admin-gate-foot">
+            <span className="admin-gate-chip">v{__APP_VERSION__}</span>
+            <span className="admin-gate-chip">{dev ? '개발 테스트 서버' : '정식 서버'}</span>
+            <a href="/" className="admin-gate-back">← 사이트로 돌아가기</a>
           </div>
-        </header>
-        <div className="card form-card auth-card">
-          <a className="btn btn-primary btn-block" href="/login?next=%2Fadmin">그려봄 로그인하러 가기</a>
+        </aside>
+        <div className="admin-gate-main">
+          <div className="admin-gate-box">
+            <p className="eyebrow en">ADMIN</p>
+            <h2>{title}</h2>
+            <p className="admin-gate-lead">{lead}</p>
+            {body}
+          </div>
         </div>
       </section>
     )
-  }
-  if (state === 'login' && ol) {
-    return (
-      <section className="container page auth-page">
-        <header className="page-head">
-          <div>
-            <p className="eyebrow en">ADMIN</p>
-            <h1 className="page-title">관리자 확인</h1>
-            <p className="muted"><b>{ol.user}</b> 계정으로 로그인해 있어요. 관리자 비밀번호로 한 번 더 확인해요. 확인은 30분 동안, 쓰는 동안에는 이어져요. 어느 계정으로 들어왔는지는 접속 기록에 남아요.</p>
-          </div>
-        </header>
-        <form className="card form-card auth-card" onSubmit={login}>
-          <label className="field">
-            <span className="field-label">관리자 아이디 <small className="muted">· 비워 두면 첫 관리자</small></span>
-            <input name="admin-id" autoComplete="username" value={form.id} placeholder="첫 관리자는 비워 두세요" onChange={(e) => setForm({ ...form, id: e.target.value })} />
-          </label>
-          <label className="field">
-            <span className="field-label">관리자 비밀번호</span>
-            <input name="admin-password" type="password" autoComplete="current-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required />
-          </label>
-          <p className="muted small">첫 관리자 비밀번호는 어느 그려봄 계정으로 로그인해 있어도 쓸 수 있어요 (기관에서 여럿이 관리할 때). 더 둔 관리자 계정은 아이디까지 적어요.</p>
-          {err && <p className="alert" role="alert">{err}</p>}
-          <button type="submit" className="btn btn-primary btn-block">확인</button>
-        </form>
-      </section>
-    )
-  }
-  if (state === 'login') {
-    return (
-      <section className="container page auth-page">
-        <header className="page-head">
-          <div>
-            <p className="eyebrow en">ADMIN</p>
-            <h1 className="page-title">관리자 로그인</h1>
-            <p className="muted">운영자만 들어올 수 있어요.</p>
-          </div>
-        </header>
-        <form className="card form-card auth-card" onSubmit={login}>
-          <label className="field">
-            <span className="field-label">관리자 아이디</span>
-            <input name="admin-id" autoComplete="username" value={form.id} onChange={(e) => setForm({ ...form, id: e.target.value })} required />
-          </label>
-          <label className="field">
-            <span className="field-label">비밀번호</span>
-            <input name="admin-password" type="password" autoComplete="current-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required />
-          </label>
-          {err && <p className="alert" role="alert">{err}</p>}
-          <button type="submit" className="btn btn-primary btn-block">로그인</button>
-        </form>
-      </section>
+    if (state === 'off') return gate('관리자 기능이 꺼져 있어요', <>서버의 <code>.env</code> 에 <code>ADMIN_ID</code> · <code>ADMIN_PASSWORD</code>(12자 이상)를 정하고 다시 시작해 주세요.</>, null)
+    // 실험(로그인 하나로): 그려봄 로그인 → 관리자 비밀번호로 한 번 더 확인
+    if (ol && !ol.user) return gate('먼저 로그인해 주세요', '관리자도 그려봄 계정으로 들어와요. 로그인한 뒤 관리자 비밀번호로 한 번 더 확인해요.', <a className="btn btn-primary btn-block" href="/login?next=%2Fadmin">그려봄 로그인하러 가기</a>)
+    return gate(
+      ol ? '관리자 확인' : '관리자 로그인',
+      ol ? <><b>{ol.user}</b> 계정으로 로그인해 있어요. 관리자 비밀번호로 한 번 더 확인해요.</> : '운영자만 들어올 수 있어요.',
+      <form className="admin-gate-form" onSubmit={login}>
+        <label className="field">
+          <span className="field-label">관리자 아이디{ol && <small className="muted"> · 비워 두면 첫 관리자</small>}</span>
+          <input name="admin-id" autoComplete="username" value={form.id} placeholder={ol ? '첫 관리자는 비워 두세요' : undefined} required={!ol} onChange={(e) => field(e, 'id')} />
+        </label>
+        <label className="field">
+          <span className="field-label">{ol ? '관리자 비밀번호' : '비밀번호'}</span>
+          <input name="admin-password" type="password" autoComplete="current-password" value={form.password} required autoFocus={!!ol} onChange={(e) => field(e, 'password')} />
+        </label>
+        {ol && <p className="muted small">첫 관리자 비밀번호는 어느 그려봄 계정으로 로그인해 있어도 쓸 수 있어요 (기관에서 여럿이 관리할 때). 더 둔 관리자 계정은 아이디까지 적어요.</p>}
+        {err && <p className="alert" role="alert">{err}</p>}
+        <button type="submit" className="btn btn-primary btn-block">{ol ? '확인' : '로그인'}</button>
+      </form>,
     )
   }
 
@@ -278,6 +269,14 @@ export default function AdminPage() {
   const navOf = NAV.flatMap(([, items]) => items).find(([, tabs]) => tabs.includes(tab))
   const siblings = navOf ? navOf[1].filter(shown) : []
   const searchable = !view && (tab === 'users' || tab === 'groups' || tab === 'posts')
+  // 어디든 찾기 결과 (훅은 위에서)
+  const hits: { key: string; kind: string; label: string; sub?: string; go: () => void }[] = !find.trim() ? [] : [
+    ...ALL_TABS.filter((t) => shown(t) && has(find, TAB_INFO[t][0])).map((t) => ({ key: 'm' + t, kind: '메뉴', label: TAB_INFO[t][0], sub: NAV.find(([, items]) => items.some(([, tabs]) => tabs.includes(t)))?.[0], go: () => choose(t) })),
+    ...(data?.users ?? []).filter((u) => has(find, u.nickname)).slice(0, 5).map((u) => ({ key: 'u' + u.id, kind: '사람', label: u.nickname, sub: `마지막 방문 ${since(u.lastSeenAt)} · 그래프 ${u.graphCount}`, go: () => { choose('users'); openUser(u.id) } })),
+    ...(data?.groups ?? []).filter((g) => has(find, g.name, g.owner, g.code)).slice(0, 5).map((g) => ({ key: 'g' + g.id, kind: '모임', label: g.name, sub: `모임장 ${g.owner} · ${g.memberCount}명`, go: () => { choose('groups'); openGroup(g.id) } })),
+  ].slice(0, 9)
+  const crumbGroup = NAV.find(([, items]) => items.some(([, tabs]) => tabs.includes(tab)))?.[0]
+  const storage = data?.stats.storage
 
   const users = data?.users.filter((u) => has(q, u.nickname)) ?? []
   const groups = data?.groups.filter((g) => has(q, g.name, g.owner, g.code)) ?? []
@@ -285,27 +284,13 @@ export default function AdminPage() {
 
   return (
     <section className="container page admin">
-      <header className="admin-top">
-        <div>
-          <p className="eyebrow en">ADMIN</p>
-          <h1 className="page-title">운영</h1>
-        </div>
-        <span className="admin-who">
-          {me.who && labs && <span className="muted small">{me.who} · {ROLE_NAME[me.role ?? ''] ?? ''}</span>}
-          <button type="button" className="btn btn-ghost btn-sm" onClick={logout}>관리자 로그아웃</button>
-        </span>
-      </header>
-      {me.role === 'viewer' && <p className="notice admin-viewer-note">보기만 하는 관리자 계정이에요. 지우기 · 저장 · DB 내려받기를 누르면 막혀요.</p>}
-      {fresh && (
-        <p className="admin-fresh" role="status">
-          <strong>{fresh} 이 왔어요</strong>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setFresh(''); choose(alerts.inquiries ? 'inquiries' : 'reports') }}>보러 가기</button>
-          <button type="button" className="btn btn-text btn-sm" onClick={() => setFresh('')}>닫기</button>
-        </p>
-      )}
-
+      <h1 className="sr-only">그려봄 운영</h1>
       <div className="admin-layout">
         <nav className="admin-nav" aria-label="관리 메뉴">
+          <div className="admin-brand">
+            <a href="/" className="serif" title="사이트로">그려봄</a>
+            <span>운영 · {location.host}</span>
+          </div>
           {NAV.map(([group, all]) => [group, all.map(([label, tabs]) => [label, tabs.filter(shown)] as const).filter(([, tabs]) => tabs.length)] as const)
             .filter(([, items]) => items.length).map(([group, items]) => (
             <div key={group} className="admin-nav-group">
@@ -332,9 +317,54 @@ export default function AdminPage() {
               </a>
             </div>
           )}
+          <div className="admin-who">
+            <strong>{me.who || '관리자'}</strong>{labs && me.role && <span> · {ROLE_NAME[me.role] ?? ''}</span>}
+            {me.role === 'viewer' && <span className="admin-who-note">보기만 하는 계정 — 지우기 · 저장은 막혀요</span>}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={logout}>관리자 로그아웃</button>
+          </div>
         </nav>
 
         <div className="admin-main">
+          {/* 경로 · 어디든 찾기 */}
+          <div className="admin-crumb">
+            <ol className="admin-path" aria-label="지금 위치">
+              <li>운영</li>
+              {crumbGroup && <li>{crumbGroup}</li>}
+              <li aria-current="page">{view?.kind === 'user' ? `사람 · ${view.user.nickname}` : view?.kind === 'group' ? `모임 · ${view.group.name}` : title}</li>
+            </ol>
+            <div className="admin-find">
+              <input
+                ref={findRef}
+                type="search"
+                value={find}
+                placeholder="어디든 찾기 — 메뉴 · 사람 · 모임"
+                aria-label="어디든 찾기"
+                onChange={(e) => setFind(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape') setFind(''); if (e.key === 'Enter' && hits[0]) { hits[0].go(); setFind('') } }}
+              />
+              <kbd aria-hidden="true">⌘K</kbd>
+              {find.trim() && (
+                <ul className="admin-find-list" role="listbox" aria-label="찾은 것">
+                  {hits.length ? hits.map((h) => (
+                    <li key={h.key}>
+                      <button type="button" role="option" aria-selected={false} onClick={() => { h.go(); setFind('') }}>
+                        <span className="admin-find-kind">{h.kind}</span>
+                        <span className="admin-find-label">{h.label}</span>
+                        {h.sub && <span className="admin-find-sub">{h.sub}</span>}
+                      </button>
+                    </li>
+                  )) : <li className="admin-find-none">맞는 것이 없어요.</li>}
+                </ul>
+              )}
+            </div>
+          </div>
+          {fresh && (
+            <p className="admin-fresh" role="status">
+              <strong>{fresh} 이 왔어요</strong>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setFresh(''); choose(alerts.inquiries ? 'inquiries' : 'reports') }}>보러 가기</button>
+              <button type="button" className="btn btn-text btn-sm" onClick={() => setFresh('')}>닫기</button>
+            </p>
+          )}
           {!view && siblings.length > 1 && (
             <div className="admin-subtabs" role="tablist" aria-label={navOf![0]}>
               {siblings.map((t) => (
@@ -437,7 +467,7 @@ export default function AdminPage() {
             <p className="muted serif is-loading">불러오는 중이에요…</p>
           ) : tab === 'home' ? (
             <>
-              <Overview data={data} onUser={openUser} onReports={() => choose('reports')} />
+              <Overview data={data} onUser={openUser} onReports={() => choose('reports')} inquiries={alerts.inquiries} go={choose} />
               <DevOnly flag="ops"><UpdateCard /></DevOnly>
               <DevOnly flag="ops"><StatsCard /></DevOnly>
               <DevOnly flag="ops"><FunnelCard /></DevOnly>
@@ -447,6 +477,7 @@ export default function AdminPage() {
             <AdminTable
               empty={q ? '찾는 사람이 없어요.' : '아직 가입한 사람이 없어요.'}
               head={['별명', '그래프 (완성)', '모임', '나눈 그래프', '마지막 방문', '가입한 날', '']}
+              sortKeys={users.map((u) => [u.nickname, u.graphCount, u.groupCount, u.postCount, u.lastSeenAt || '', u.createdAt])}
               rows={users.map((u) => [
                 <button key="n" type="button" className="admin-link" title="자세히 보기" onClick={() => openUser(u.id)}>{u.nickname}</button>,
                 <span key="g" className="num">{u.graphCount} <small className="muted">({u.completedCount})</small></span>,
@@ -462,6 +493,7 @@ export default function AdminPage() {
             <AdminTable
               empty={q ? '찾는 모임이 없어요.' : '아직 모임이 없어요.'}
               head={['이름', '모임장', '사람', '나눈 그래프', '참여 코드', '만든 날', '']}
+              sortKeys={groups.map((g) => [g.name, g.owner, g.memberCount, g.postCount, g.code, g.createdAt])}
               rows={groups.map((g) => [
                 <button key="n" type="button" className="admin-link admin-name" title={g.name} onClick={() => openGroup(g.id)}>{g.name}</button>, g.owner, g.memberCount, g.postCount, <code key="c">{g.code}</code>, formatDate(g.createdAt),
                 <span key="d" className="admin-actions">
@@ -473,12 +505,25 @@ export default function AdminPage() {
             <AdminTable
               empty={q ? '찾는 그래프가 없어요.' : '아직 나눈 그래프가 없어요.'}
               head={['제목', '나눈 사람', '모임', '나눈 날', '']}
+              sortKeys={posts.map((p) => [p.title, p.nickname, p.groupName, p.createdAt])}
               rows={posts.map((p) => [
                 <strong key="n" className="admin-name" title={p.title}>{p.title || '이름 없는 이야기'}</strong>, p.nickname, <span key="g" className="admin-name" title={p.groupName}>{p.groupName}</span>, formatDate(p.createdAt),
                 <button key="d" type="button" className="btn btn-text danger btn-sm" onClick={() => remove('posts', p.id, `‘${p.title || '이름 없는 이야기'}’ 를 모임에서 내릴까요? (본인의 기록은 그대로 남아요)`)}>내리기</button>,
               ])}
             />
           )}
+          <footer className="admin-dock" aria-label="지금 상태">
+            <span className={data ? 'is-ok' : 'is-wait'}>● {data ? '서버 연결됨' : '불러오는 중'}</span>
+            {storage && <span>백업 {storage.latestAt ? since(storage.latestAt) : '아직 없음'}{storage.backups ? ` · ${storage.backups}개` : ''}</span>}
+            {storage && <span>DB {mb(storage.db)}</span>}
+            <span>v{__APP_VERSION__}{dev ? ' · 개발' : ''}</span>
+            <span className="admin-dock-sp" />
+            {urgent > 0 ? (
+              <button type="button" className="admin-dock-btn" onClick={() => choose(alerts.inquiries ? 'inquiries' : 'reports')}>
+                {[alerts.reports > 0 && `신고 ${alerts.reports}건`, alerts.inquiries > 0 && `문의 ${alerts.inquiries}건`].filter(Boolean).join(' · ')} 기다려요 ›
+              </button>
+            ) : <span>기다리는 신고 · 문의 없음</span>}
+          </footer>
         </div>
       </div>
     </section>
@@ -519,6 +564,7 @@ function ReportsTab({ onGroup, onChanged }: { onGroup: (id: string) => void; onC
   if (!list.length) return <>{toggle}<p className="card admin-empty muted">{showDeleted ? '지운 신고 기록이 없어요.' : '아직 들어온 신고가 없어요.'}</p></>
   return (
     <>
+      <p className="admin-toolbar report-stat">{(() => { const done = (list ?? []).filter((r) => r.resolvedAt); const h = done.length ? done.reduce((t, r) => t + (Date.parse(r.resolvedAt!) - Date.parse(r.createdAt)), 0) / done.length / 3600_000 : 0; return done.length ? <span className="muted small">처리 {done.length}건 · 신고부터 처리까지 평균 {h < 48 ? `${Math.round(h)}시간` : `${(h / 24).toFixed(1)}일`}</span> : null })()}</p>
       {toggle}
       {err && <p className="alert" role="alert">{err}</p>}
       <ul className="admin-reports">
@@ -575,7 +621,7 @@ function ReportsTab({ onGroup, onChanged }: { onGroup: (id: string) => void; onC
 
 const DELETE_REASONS = ['시험 신고', '중복 신고', '잘못 들어온 신고', '이미 처리한 일']
 /** 처리 완료 때 남기는 메모 템플릿 (1.3.0): 무엇을 했는지 한 줄 */
-const RESOLVE_NOTES = ['살펴봤고 문제 없어요', '글을 내리고 처리했어요', '모임장에게 알렸어요', '동아리 담당자와 함께 살펴봤어요', '상담 안내(1388)를 전했어요']
+const RESOLVE_NOTES = ['살펴봤고 문제 없어요', '글을 내리고 처리했어요', '모임장에게 알렸어요', '동아리 담당자와 함께 살펴봤어요', '상담 안내(1388)를 전했어요', '당사자와 이야기 나눴어요', '보호자 · 담당 선생님께 알렸어요', '같은 글 중복 신고라 하나로 합쳤어요']
 
 /** 신고 기록 지우기 팝업: 무엇을 지우는지 보여 주고, 까닭(2자 이상)을 받아야 지운다 */
 function DeleteReportDialog({ report, onClose, onDone }: { report: AdminReport; onClose: () => void; onDone: () => void }) {
@@ -908,17 +954,31 @@ function DormantTab({ onDone }: { onDone: () => void }) {
 /** 최근 서버 오류 */
 function ErrorsTab() {
   const [rows, setRows] = useState<Awaited<ReturnType<typeof api.adminErrors>> | null>(null)
+  const [grouped, setGrouped] = useState<Awaited<ReturnType<typeof api.adminErrorsGrouped>> | null>(null) // 1.3.2: 같은 메시지 묶기
+  const [mode, setMode] = useState<'list' | 'group'>('group')
   const [err, setErr] = useState('')
   useEffect(() => {
     api.adminErrors().then(setRows, (e) => setErr(e.message))
+    api.adminErrorsGrouped().then(setGrouped, () => setGrouped([]))
   }, [])
   if (err) return <p className="alert" role="alert">{err}</p>
   if (!rows) return <p className="muted is-loading">불러오는 중이에요…</p>
   // 아래 보안 정책 카드와 같은 모양: 제목 + 목록(또는 한 줄)
   return (
     <section className="card admin-settings">
-      <h3 className="card-title">서버 오류 <small className="muted">· 최근 500건</small></h3>
-      {!rows.length ? <p className="muted small">최근 오류가 없어요. 잘 돌아가고 있어요.</p> : (
+      <h3 className="card-title">서버 오류 <small className="muted">· 최근 500건</small>
+        <span className="seg-group" role="group" aria-label="보기"><label className="seg"><input type="radio" name="err-mode" checked={mode === 'group'} onChange={() => setMode('group')} /><span>묶어 보기</span></label><label className="seg"><input type="radio" name="err-mode" checked={mode === 'list'} onChange={() => setMode('list')} /><span>시간순</span></label></span>
+      </h3>
+      {!rows.length ? <p className="muted small">최근 오류가 없어요. 잘 돌아가고 있어요.</p> : mode === 'group' ? (
+        <ul className="error-list">
+          {(grouped ?? []).map((g) => (
+            <li key={g.message + g.path} className="error-item">
+              <p className="small"><strong>{g.n}번</strong> · 마지막 {new Date(g.last).toLocaleString('ko-KR')} · 처음 {new Date(g.first).toLocaleDateString('ko-KR')} · <code>{g.path}</code></p>
+              <p className="error-msg">{g.message}</p>
+            </li>
+          ))}
+        </ul>
+      ) : (
         <ul className="error-list">
           {rows.map((r, i) => (
             <li key={i} className="error-item">
@@ -1088,9 +1148,21 @@ function ResetCard({ onDone }: { onDone: () => void }) {
 }
 
 const isEl = (x: ReactNode): x is ReactElement<{ className?: string }> => isValidElement(x)
-function AdminTable({ head, rows, empty }: { head: string[]; rows: ReactNode[][]; empty: string }) {
+const PAGE = 50
+/** 표. sortKeys 를 주면 머리를 눌러 정렬하고, 50줄이 넘으면 페이지로 나눠요 (1.3.2 점검: 300명부터 한 화면이 너무 길어짐) */
+function AdminTable({ head, rows, empty, sortKeys }: { head: string[]; rows: ReactNode[][]; empty: string; sortKeys?: (string | number)[][] }) {
   // 숫자 칸(모든 줄이 숫자, 또는 .num 을 단 칸)은 오른쪽 정렬
   const num = head.map((_, j) => rows.length > 0 && rows.every((r) => typeof r[j] === 'number' || (typeof r[j] === 'string' && /^[\d,.]+ ?(개|번|건|곳|명|KB|MB)?$/.test(r[j] as string)) || (isEl(r[j]) && /\bnum\b/.test(String(r[j].props.className ?? '')))))
+  const [sort, setSort] = useState<[number, 1 | -1] | null>(null)
+  const [pg, setPg] = useState(0)
+  useEffect(() => { setPg(0) }, [rows.length])
+  const order = rows.map((_, i) => i)
+  if (sort && sortKeys) {
+    const [col, dir] = sort
+    order.sort((a, b) => { const x = sortKeys[a]?.[col] ?? '', y = sortKeys[b]?.[col] ?? ''; return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'ko')) * dir })
+  }
+  const pages = Math.max(1, Math.ceil(order.length / PAGE)), cur = Math.min(pg, pages - 1), shown = order.slice(cur * PAGE, cur * PAGE + PAGE)
+  const toggle = (i: number) => setSort((s) => (s && s[0] === i ? (s[1] === 1 ? [i, -1] : null) : [i, num[i] ? -1 : 1]))
   return (
     <section>
       {rows.length === 0 ? (
@@ -1099,19 +1171,33 @@ function AdminTable({ head, rows, empty }: { head: string[]; rows: ReactNode[][]
         <div className="table-wrap card">
           <table className="admin-table">
             <thead>
-              <tr>{head.map((h, i) => <th key={i} scope="col" className={num[i] ? 'num' : undefined}>{h}</th>)}</tr>
+              <tr>{head.map((h, i) => (
+                <th key={i} scope="col" className={num[i] ? 'num' : undefined} aria-sort={sort?.[0] === i ? (sort[1] === 1 ? 'ascending' : 'descending') : undefined}>
+                  {sortKeys && h && sortKeys[0]?.[i] !== undefined
+                    ? <button type="button" className={`admin-sort${sort?.[0] === i ? ' is-on' : ''}`} onClick={() => toggle(i)}>{h}<span aria-hidden="true">{sort?.[0] === i ? (sort[1] === 1 ? ' ▲' : ' ▼') : ' ↕'}</span></button>
+                    : h}
+                </th>
+              ))}</tr>
             </thead>
             <tbody>
-              {rows.map((r, i) => (
+              {shown.map((i) => { const r = rows[i]; return (
                 <tr key={i}>{r.map((cell, j) => (
                   <td key={j} className={num[j] ? 'num' : undefined}>
                     {/* 긴 글은 한 줄로 줄이고 전체는 마우스를 올려 봐요 — 표가 본문보다 넓어지지 않게 */}
                     {typeof cell === 'string' && cell.length > 12 ? <span className="admin-clip" title={cell}>{cell}</span> : cell}
                   </td>
                 ))}</tr>
-              ))}
+              ) })}
             </tbody>
           </table>
+          {pages > 1 && (
+            <nav className="admin-pager" aria-label="페이지">
+              <span>{cur * PAGE + 1}–{Math.min(order.length, (cur + 1) * PAGE)} / {order.length}</span>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={cur === 0} onClick={() => setPg(cur - 1)}>이전</button>
+              <span className="muted small">{cur + 1} / {pages}</span>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={cur >= pages - 1} onClick={() => setPg(cur + 1)}>다음</button>
+            </nav>
+          )}
         </div>
       )}
     </section>
@@ -1149,7 +1235,7 @@ function UserPanel({ user, onClose, onGroup }: { user: AdminUser; onClose: () =>
               <div><dt>계정 id</dt><dd><code>{user.id}</code> <button type="button" className="btn btn-text btn-sm" onClick={() => navigator.clipboard?.writeText(user.id)}>복사</button></dd></div>
               {!user.agreedAt && <div><dt>약관 동의</dt><dd className="muted">0.11.0 이전에 가입해 기록이 없어요</dd></div>}
               {user.guardian && <>
-                <div><dt>보호자</dt><dd>{user.guardian.relation} · {formatDate(user.guardian.at)} 가입 때 동의</dd></div>
+                <div><dt>보호자</dt><dd>{user.guardian.relation} · {formatDate(user.guardian.at)} 가입 때 동의 <small className="muted">(1.3.1 에서 뺀 ‘보호자 동의’ 실험 기능의 기록이에요. 지금은 만 14세 미만 가입을 받지 않아요)</small></dd></div>
                 <div><dt>보호자 연락처</dt><dd><code>{user.guardian.contact}</code></dd></div>
                 <div><dt>보호자 확인</dt><dd>{user.guardian.confirmedAt ? `${formatDate(user.guardian.confirmedAt)} 링크로 확인` : '아직 링크를 열지 않았어요'}</dd></div>
               </>}
@@ -1305,6 +1391,35 @@ function LinksTab() {
 }
 
 /** 관리자 접속 기록: 언제 · 어느 IP(별칭) · 성공 여부 · 브라우저. 별칭은 그 자리에서 고친다. */
+/** 1.3.2 점검: 지금 열린 관리자 확인(기기) 목록 — 모르는 것이 있으면 이 기기 말고 모두 끊기 */
+function SessionsCard() {
+  const [list, setList] = useState<AdminSession[] | null>(null)
+  const [msg, setMsg] = useState('')
+  const load = () => api.adminSessions().then(setList, () => setList([]))
+  useEffect(() => { load() }, [])
+  if (!list) return null
+  const others = list.filter((s) => !s.current).length
+  const when = (iso: string) => (iso ? new Date(iso).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '기록 없음')
+  return (
+    <section className="card admin-sessions">
+      <h3 className="card-title">지금 열린 관리자 확인 <small className="muted">{list.length}곳</small></h3>
+      <ul>
+        {list.map((s, i) => (
+          <li key={i}>
+            <strong>{s.who || '관리자'}</strong><span className="muted"> · {ROLE_NAME[s.role] ?? s.role}{s.user ? ` · ${s.user} 계정` : ''}</span>
+            <span className="muted small">시작 {when(s.createdAt)} · 만료 {when(s.expiresAt)}</span>
+            {s.current && <span className="tag is-on">이 기기</span>}
+          </li>
+        ))}
+      </ul>
+      <div className="admin-actions" style={{ justifyContent: 'flex-start' }}>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={!others} onClick={async () => { if (!await confirmDialog(`이 기기 말고 열린 관리자 확인 ${others}곳을 모두 끊을까요? 그쪽은 다시 비밀번호를 넣어야 해요.`)) return; const r = await api.adminDropOtherSessions().catch(() => null); setMsg(r ? `${r.n}곳을 끊었어요.` : '끊지 못했어요.'); load() }}>이 기기 말고 모두 끊기</button>
+        {msg && <span className="muted small" role="status">{msg}</span>}
+      </div>
+    </section>
+  )
+}
+
 function LoginsTab() {
   const [logs, setLogs] = useState<AdminLogin[] | null>(null)
   const [edit, setEdit] = useState<{ ip: string; alias: string } | null>(null)
@@ -1325,6 +1440,7 @@ function LoginsTab() {
   return (
     <>
       {fails > 0 && <p className="alert" role="alert">최근 24시간 동안 틀린 관리자 로그인 시도가 {fails}번 있었어요. 모르는 IP 라면 비밀번호를 바꿔 주세요.</p>}
+      <SessionsCard />
       <AdminTable
         empty="아직 기록이 없어요."
         head={['시각', 'IP', '별칭', '결과', '그려봄 계정', '브라우저']}
@@ -1397,38 +1513,55 @@ function Answers({ title, items }: { title?: string; items: [string, string][] }
 }
 
 /** 한눈에: 이번 주 · 지난 2주 흐름 · 쌓인 것 · 그래프를 어떻게 그리는지 · 최근에 다녀간 사람 */
-function Overview({ data, onUser, onReports }: { data: AdminOverview; onUser: (id: string) => void; onReports: () => void }) {
+function Overview({ data, onUser, onReports, inquiries = 0, go }: { data: AdminOverview; onUser: (id: string) => void; onReports: () => void; inquiries?: number; go?: (t: Tab) => void }) {
   const { counts: c, stats: s } = data
   const max = Math.max(1, ...s.daily.flatMap((d) => [d.signups, d.graphs]))
   const recent = data.users.filter((u) => u.lastSeenAt).sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt)).slice(0, 6)
   const pct = (n: number, of: number) => (of ? `${Math.round((n / of) * 100)}%` : '–')
-  const week = s.daily.slice(-7)
-  const kpis: [string, ReactNode, string, number[]?][] = [
-    ['지금 (1시간 안)', s.online, '다녀간 사람'],
-    ['이번 주 다녀간 사람', s.week.visitors, `가입한 사람의 ${pct(s.week.visitors, c.users)}`],
-    ['이번 주 새로 가입', s.week.signups, `모두 ${c.users}명${s.under14Blocked ? ` · 만 14세 미만이라 막음 ${s.under14Blocked}번` : ''}`, week.map((d) => d.signups)],
-    ['이번 주 새 그래프', s.week.graphs, `모두 ${c.graphs}개`, week.map((d) => d.graphs)],
-    ['이번 주 모임에 나눔', s.week.posts, `모두 ${c.posts}개`],
-    ['이번 주 응원', s.week.cheers, `모두 ${s.cheers}번`],
+  const week = s.daily.slice(-7), prev = s.daily.slice(-14, -7)
+  const sum = (xs: typeof week, k: 'signups' | 'graphs') => xs.reduce((t, d) => t + d[k], 0)
+  // 지난주와 견주기: ▲ n · ▼ n · 비슷 (지난주 자료가 7일 모두 있을 때만)
+  const trend = (now: number, before: number): [string, string] | null => prev.length < 7 ? null : now > before ? ['is-up', `▲ 지난주보다 ${now - before}`] : now < before ? ['is-down', `▼ 지난주보다 ${before - now}`] : ['', '— 지난주와 같아요']
+  const kpis: [string, number, string, [string, string] | null, number[]?][] = [
+    ['이번 주 다녀간 사람', s.week.visitors, `가입한 사람의 ${pct(s.week.visitors, c.users)} · 지금 ${s.online}명`, null],
+    ['새로 가입', s.week.signups, `모두 ${c.users}명${s.under14Blocked ? ` · 만 14세 미만 막음 ${s.under14Blocked}번` : ''}`, trend(s.week.signups, sum(prev, 'signups')), week.map((d) => d.signups)],
+    ['새 그래프', s.week.graphs, `모두 ${c.graphs}개`, trend(s.week.graphs, sum(prev, 'graphs')), week.map((d) => d.graphs)],
+    ['응원 · 나눔', s.week.cheers, `응원 ${s.week.cheers}번 · 모임에 나눔 ${s.week.posts}개`, null],
+  ]
+  // 오늘 할 일: 기다리는 것부터
+  const todo: [string, string, string, Tab][] = [
+    ...(s.openReports > 0 ? [['is-alert', `신고 ${s.openReports}건 아직 처리 전`, '보기', 'reports'] as [string, string, string, Tab]] : []),
+    ...(inquiries > 0 ? [['is-alert', `문의 ${inquiries}건 답 기다림`, '답하기', 'inquiries'] as [string, string, string, Tab]] : []),
+    ...(!s.storage.latestAt ? [['is-warn', '자동 백업이 아직 없어요', '백업', 'backup'] as [string, string, string, Tab]] : Date.now() - Date.parse(s.storage.latestAt) > 2 * 86400_000 ? [['is-warn', `마지막 자동 백업이 ${since(s.storage.latestAt)}`, '확인', 'server'] as [string, string, string, Tab]] : []),
   ]
   return (
     <div className="admin-overview">
-      {s.openReports > 0 && (
-        <button type="button" className="card admin-alert-card" onClick={onReports}>
-          <strong>처리하지 않은 신고 {s.openReports}건</strong>
-          <span className="muted small">신고함에서 살펴봐 주세요 ›</span>
-        </button>
-      )}
       <ul className="admin-kpis">
-        {kpis.map(([label, n, sub, series]) => (
+        {kpis.map(([label, n, sub, tr, series]) => (
           <li key={label} className="card">
-            <span className="muted small">{label}</span>
-            <strong>{typeof n === 'number' ? <CountUp n={n} /> : n}{series && series.length > 1 && <Spark values={series} />}</strong>
-            <small className="muted">{sub}</small>
+            <span className="admin-kpi-label">{label}</span>
+            <strong><CountUp n={n} />{series && series.length > 1 && <Spark values={series} />}</strong>
+            {tr && <span className={`admin-trend ${tr[0]}`}>{tr[1]}</span>}
+            <small>{sub}</small>
           </li>
         ))}
       </ul>
 
+      <div className="admin-two is-wide">
+      <section className="card admin-todo">
+        <h2 className="card-title">오늘 할 일 {todo.length > 0 && <span className="admin-badge is-alert">{todo.length}</span>}</h2>
+        {todo.length ? (
+          <ul>
+            {todo.map(([cls, text, btn, t]) => (
+              <li key={text}>
+                <i className={`admin-dot ${cls}`} aria-hidden="true" />
+                <span>{text}</span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => (t === 'reports' ? onReports() : go?.(t))}>{btn}</button>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="admin-todo-clear"><i className="admin-dot is-ok" aria-hidden="true" />기다리는 신고 · 문의가 없고, 백업도 제때 돌았어요.</p>}
+      </section>
       <section className="card">
         <h2 className="card-title">지난 2주</h2>
         <p className="admin-legend muted small"><i className="is-a" /> 가입 <i className="is-b" /> 새 그래프</p>
@@ -1444,6 +1577,7 @@ function Overview({ data, onUser, onReports }: { data: AdminOverview; onUser: (i
           ))}
         </ol>
       </section>
+      </div>
 
       <div className="admin-two">
         <section className="card">
@@ -1585,8 +1719,8 @@ function NoticeSettings() {
         </label>
         <label className="field">
           <span className="field-label">내용</span>
-          <textarea rows={6} maxLength={2000} value={d.body} placeholder="줄을 바꾸면 그대로 보여요." onChange={(e) => setD({ ...d, body: e.target.value })} />
-          <small className="muted">{d.body.length}/2000</small>
+          <textarea rows={6} maxLength={2000} value={d.body} placeholder="줄을 바꾸면 그대로 보여요." onChange={(e) => setD({ ...d, body: e.target.value })} /><NearLimit n={d.body.length} max={2000} />
+          <NearLimit n={d.body.length} max={2000} />
         </label>
         <DevOnly flag="ops">
           <div className="field-row notice-when">
@@ -1612,20 +1746,23 @@ function NoticeSettings() {
 }
 
 const EMPTY_SITE: SiteConfig = { publicUrl: null, developer: null, operator: null }
+/** 변경 이력의 값을 사람 말로 (1.3.2) */
+const fmtVal = (v: unknown): string => (v == null || v === '' ? '없음' : typeof v === 'object' ? Object.values(v as Record<string, unknown>).filter(Boolean).join(' · ') || '없음' : String(v))
 
 /** 사이트 설정: 공유 주소 · 운영 기관 · 문의처 이메일 · 만든 사람. 저장하면 .env 대신 이 값을 쓴다. */
 function SiteSettings() {
-  const [d, setD] = useState<{ publicUrl: string; opName: string; opContact: string; devName: string; devOrg: string; devContact: string; devUrl: string; footer: string; policyDate: string } | null>(null)
+  const [d, setD] = useState<{ publicUrl: string; opName: string; opContact: string; devName: string; devOrg: string; devContact: string; devUrl: string; footer: string; policyDate: string; termsUrl: string; privacyUrl: string } | null>(null)
   const [saved, setSaved] = useState(false)
+  const [log, setLog] = useState<Awaited<ReturnType<typeof api.adminSettingsLog>>>([]) // 1.3.2: 변경 이력
   const [msg, setMsg] = useState('')
   const fill = (s: SiteConfig) =>
     setD({
       publicUrl: s.publicUrl ?? '',
       opName: s.operator?.name ?? '', opContact: s.operator?.contact ?? '',
-      devName: s.developer?.name ?? '', devOrg: s.developer?.org ?? '', devContact: s.developer?.contact ?? '', devUrl: s.developer?.url ?? '', footer: s.footer ?? '', policyDate: s.policyDate ?? '',
+      devName: s.developer?.name ?? '', devOrg: s.developer?.org ?? '', devContact: s.developer?.contact ?? '', devUrl: s.developer?.url ?? '', footer: s.footer ?? '', policyDate: s.policyDate ?? '', termsUrl: s.termsUrl ?? '', privacyUrl: s.privacyUrl ?? '',
     })
   useEffect(() => {
-    api.adminSettings().then((r) => {
+    api.adminSettingsLog().then(setLog, () => {}); api.adminSettings().then((r) => {
       fill(r.site)
       setSaved(r.saved)
     }, (e) => setMsg(e.message))
@@ -1662,6 +1799,8 @@ function SiteSettings() {
             developer: { name: d.devName, org: d.devOrg, contact: d.devContact, url: d.devUrl },
             footer: d.footer,
             policyDate: d.policyDate,
+            termsUrl: d.termsUrl.trim(),
+            privacyUrl: d.privacyUrl.trim(),
           }), '저장했어요. 새로 여는 화면부터 바로 보여요.', true)
         }}
       >
@@ -1672,6 +1811,11 @@ function SiteSettings() {
           {field('문의처 이메일', 'opContact', { type: 'email', max: 80, placeholder: 'privacy@example.kr', hint: '개인정보 처리방침 ‘11. 문의처’에 보여요.' })}
         </div>
         {field('시행일', 'policyDate', { type: 'date', hint: `이용약관 · 처리방침 맨 위 ‘시행일’ 과 부칙에 보여요. 비우면 ${POLICY_DATE}. 내용이 바뀌어 회원에게 다시 동의를 받으려면 아래 ‘약관 다시 동의’ 에서 바뀐 점을 올려 주세요. 시행 7일 전부터 알리는 게 원칙이에요.` })}
+        <div className="field-row">
+          {field('이용약관 주소', 'termsUrl', { type: 'url', placeholder: 'https://example.kr/terms', hint: '운영하는 곳의 약관을 다른 사이트에 뒀다면 그 주소. 넣으면 /terms 가 그리로 넘어가요.' })}
+          {field('개인정보 처리방침 주소', 'privacyUrl', { type: 'url', placeholder: 'https://example.kr/privacy', hint: '넣으면 /privacy 가 그리로 넘어가요.' })}
+        </div>
+        <p className="muted small">두 주소를 비우면 그려봄에 들어 있는 예시본이 ‘예시본’ 안내와 함께 보여요. 서비스를 열기 전에 운영하는 곳의 약관 · 처리방침을 마련해 주소를 넣어 주세요.</p>
         <p className="admin-form-section">사이트 아래</p>
         {field('푸터 한 줄', 'footer', { max: 80, placeholder: '예) 그려봄은 ○○ 사업의 일환으로 만들었어요.', hint: '모든 화면 맨 아래에 작게 보여요. 비우면 안 보여요.' })}
         <p className="admin-form-section">공유 링크</p>
@@ -1696,6 +1840,14 @@ function SiteSettings() {
           )}
         </div>
       </form>
+      {log.length > 0 && (
+        <details className="settings-log">
+          <summary className="muted small">변경 이력 · 최근 {log.length}건</summary>
+          <ul className="settings-log-list">
+            {log.map((l, i) => <li key={i}><span className="muted small">{new Date(l.at).toLocaleString('ko-KR')} · {l.who || '관리자'}</span> {Object.entries(l.diff).map(([k, [a, b]]) => <span key={k} className="settings-diff"><b>{({ publicUrl: '공유 주소', operator: '운영 기관 · 문의처', developer: '만든 사람', footer: '푸터 한 줄', policyDate: '시행일', termsUrl: '이용약관 주소', privacyUrl: '처리방침 주소' } as Record<string, string>)[k] ?? k}</b> {fmtVal(a)} → {fmtVal(b)}</span>)}</li>)}
+          </ul>
+        </details>
+      )}
     </section>
   )
 }
@@ -1713,9 +1865,12 @@ function ServerTab() {
   const [keep, setKeep] = useState('')
   const [dir2, setDir2] = useState('') // 1.3.0 외부 폴더
   const [msg, setMsg] = useState('')
+  const [reh, setReh] = useState<Awaited<ReturnType<typeof api.adminRehearsal>> | null>(null) // 1.3.2: 복원 리허설
+  const [logKeep, setLogKeep] = useState('90') // 1.3.2: 기록 보존 기간
   const load = () => {
     api.adminHealth().then(setH, (e) => setMsg(e.message))
     api.adminBackups().then((r) => { setB(r); setKeep(String(r.keep)); setDir2(r.dir2 ?? '') }, (e) => setMsg(e.message))
+    api.adminLogKeep().then((r) => setLogKeep(String(r.days)), () => {})
   }
   useEffect(() => {
     load()
@@ -1749,7 +1904,24 @@ function ServerTab() {
       {b && (
         <section className="card admin-settings">
           <h3 className="card-title">자동 백업</h3>
-          <p className="muted small">서버가 한 시간에 하나씩 {b.folder} 폴더에 남기고, 정한 개수보다 오래된 것은 지워요 (168개 = 7일). 같은 디스크 안이니 가끔은 내려받아 다른 곳에도 보관해 주세요.</p>
+          <p className="muted small">서버가 한 시간에 하나씩 {b.folder} 폴더에 남기고, 정한 개수보다 오래된 것은 지워요 (168개 = 7일). 같은 디스크 안이니 가끔은 내려받아 다른 곳에도 보관해 주세요. 진단 결과도 하루 한 번 같은 폴더에 diagnose-날짜.json 으로 남겨요 (30일).</p>
+          <div className="inline-form">
+            <button type="button" className="btn btn-ghost btn-sm" disabled={!b.files.length} onClick={() => { setReh(null); api.adminRehearsal().then(setReh, (e) => setMsg(e.message)) }}>복원 리허설</button>
+            <small className="muted">가장 최근 백업을 읽기 전용으로 열어 무결성과 표별 줄 수를 지금 DB 와 나란히 봐요. 지금 DB 는 건드리지 않아요.</small>
+          </div>
+          {reh && (
+            <div className={`rehearsal${reh.ok ? '' : ' is-warn'}`}>
+              <p className="small"><strong>{reh.file}</strong> · {new Date(reh.at).toLocaleString('ko-KR')} · 무결성 {reh.ok ? '✓ ok' : `! ${reh.integrity}`}</p>
+              <AdminTable head={['표', '지금', '백업', '차이']} empty="" rows={reh.tables.map((t) => [t.name, t.live, t.backup < 0 ? '없음' : t.backup, t.backup < 0 ? '' : t.live - t.backup === 0 ? '같음' : `${t.live - t.backup > 0 ? '+' : ''}${t.live - t.backup}`])} />
+            </div>
+          )}
+          <form className="inline-form" onSubmit={(e) => { e.preventDefault(); act(async () => `접속 · 오류 기록을 ${(await api.adminSetLogKeep(Number(logKeep))).days}일 동안 남겨요.`) }}>
+            <label className="field-label" htmlFor="log-keep">접속 · 오류 기록 보존</label>
+            <input id="log-keep" type="number" min={30} max={365} value={logKeep} onChange={(e) => setLogKeep(e.target.value)} />
+            <span className="muted small">일</span>
+            <button type="submit" className="btn btn-ghost btn-sm">저장</button>
+            <small className="muted">관리자 접속 기록 · 서버 오류 기록은 이 기간이 지나면 한 시간마다 저절로 지워요 (30~365일).</small>
+          </form>
           <form className="inline-form" onSubmit={(e) => { e.preventDefault(); act(async () => `최근 ${(await api.adminSetBackupKeep(Number(keep))).keep}개를 남겨요.`) }}>
             <label className="field-label" htmlFor="backup-keep">남길 개수</label>
             <input id="backup-keep" type="number" min={0} max={365} value={keep} onChange={(e) => setKeep(e.target.value)} />
@@ -1908,15 +2080,17 @@ function TermsSettings() {
   return (
     <form className="card form-card admin-settings" onSubmit={async (e) => {
       e.preventDefault()
-      if (!await confirmDialog('다시 동의를 받을까요? 지금까지 동의한 사람 모두 다음에 들어올 때 이 내용을 보고 동의해야 해요.')) return
+      if (!await confirmDialog(`다시 동의를 받을까요? 지금 회원 ${t.users}명이 다음에 들어올 때 이 내용을 보고 동의해야 해요 (동의하지 않으면 로그아웃돼요).`)) return
       api.adminSaveTerms(text).then(() => { setMsg('올렸어요. 다음에 들어오는 사람부터 다시 동의를 받아요.'); load() }, (e) => setMsg(e.message))
     }}>
       <h3 className="card-title">약관 다시 동의 받기</h3>
       <p className="muted small">이용약관 · 개인정보 처리방침을 고친 뒤, 바뀐 점을 짧게 적어 올려요. 그 전에 동의한 사람은 다음에 들어올 때 이 내용을 보고 다시 동의해요 (동의하지 않으면 로그아웃).</p>
       {t.at && <p className="muted small">마지막 요청 · {new Date(t.at).toLocaleString('ko-KR')} · 다시 동의한 사람 {t.agreed} / {t.users}명</p>}
+      {t.at && t.users > 0 && <div className="progress" role="progressbar" aria-valuenow={Math.round((t.agreed / t.users) * 100)} aria-valuemin={0} aria-valuemax={100} aria-label="다시 동의 진행률"><i style={{ width: `${Math.round((t.agreed / t.users) * 100)}%` }} /><span>{Math.round((t.agreed / t.users) * 100)}%</span></div>}
       <label className="field">
         <span className="field-label">바뀐 점</span>
         <textarea rows={7} maxLength={2000} value={text} placeholder={"예) 2026-11-24 시행 · 새로 모으는 개인정보는 없어요.\n- **새 기능**을 약관에 적었어요\n- 기기에만 저장하는 것을 더 적었어요"} onChange={(e) => setText(e.target.value)} />
+        <NearLimit n={text.length} max={2000} />
         <small className="muted">마크다운 조금 돼요: 빈 줄로 문단, ‘- ’ 로 목록, **굵게**, [글](https://…) 링크. 2000자까지.</small>
       </label>
       {text.trim() && <details className="md-preview"><summary className="muted small">회원에게 이렇게 보여요</summary><Md text={text} /></details>}
@@ -1946,21 +2120,29 @@ function OrgInviteButton({ org, onChange }: { org: AdminOrg; onChange: () => voi
 
 /** 점검 모드 — 켜면 관리자 말고는 저장 · 가입이 잠시 멈추고, 화면 맨 위에 안내가 뜬다 */
 function MaintenanceCard() {
-  const [m, setM] = useState<{ on: boolean; message: string; at: string } | null>(null)
+  const [m, setM] = useState<{ on: boolean; message: string; at: string; from?: string } | null>(null)
   const [msg, setMsg] = useState('')
   useEffect(() => {
     api.adminMaintenance().then(setM, (e) => setMsg(e.message))
   }, [])
+  const [from, setFrom] = useState('') // 1.3.2: 예약 시작 (datetime-local)
   if (!m) return msg ? <p className="alert" role="alert">{msg}</p> : null
-  const save = (on: boolean) => api.adminSetMaintenance(on, m.message).then((r) => { setM(r); setMsg(on ? '점검 모드를 켰어요. 새로 여는 화면부터 안내가 떠요.' : '점검 모드를 껐어요.') }, (e) => setMsg(e.message))
+  const save = (on: boolean, at = '') => api.adminSetMaintenance(on, m.message, at).then((r) => { setM(r); setMsg(on ? '점검 모드를 켰어요. 새로 여는 화면부터 안내가 떠요.' : at ? `${new Date(at).toLocaleString('ko-KR')} 에 시작하도록 예약했어요. 한 시간 전부터 ‘N분 뒤 점검’ 띠가 떠요.` : '점검 모드를 껐어요.') }, (e) => setMsg(e.message))
   return (
     <form className={`card form-card admin-settings${m.on ? ' is-maint' : ''}`} onSubmit={(e) => { e.preventDefault(); save(true) }}>
       <h3 className="card-title">점검 모드 {m.on && <span className="badge badge-dev">켜져 있어요</span>}</h3>
       <p className="muted small">서버를 옮기거나 백업을 되돌리기 전에 잠깐 켜요. 그동안 저장 · 가입 · 나누기가 멈추고, 쓰던 글은 저장되지 않아요 (관리자 화면은 그대로).</p>
       <label className="field">
-        <span className="field-label">안내 한 줄 <em>(선택)</em> <small className="muted">{m.message.length}/200</small></span>
+        <span className="field-label">안내 한 줄 <em>(선택)</em></span>
         <input value={m.message} maxLength={200} placeholder="예) 밤 11시 30분까지 서버를 옮겨요" onChange={(e) => setM({ ...m, message: e.target.value })} />
+        <NearLimit n={m.message.length} max={200} />
       </label>
+      {!m.on && (
+        <label className="field">
+          <span className="field-label">예약 시작 <em>(선택)</em></span>
+          <span className="inline-form"><input type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} /><button type="button" className="btn btn-ghost btn-sm" disabled={!from} onClick={() => save(false, new Date(from).toISOString())}>예약하기</button>{m.from && <small className="muted">예약됨 · {new Date(m.from).toLocaleString('ko-KR')} (시작 한 시간 전부터 띠가 떠요)</small>}</span>
+        </label>
+      )}
       {msg && <p className="muted small" role="status">{msg}</p>}
       <div className="form-actions">
         <button type="submit" className="btn btn-primary">{m.on ? '안내 고치기' : '점검 모드 켜기'}</button>
@@ -2011,7 +2193,7 @@ function AccountsTab() {
         <div className="form-actions"><button type="submit" className="btn btn-primary">만들기</button></div>
       </form>
       <AdminTable
-        head={['아이디', '할 수 있는 일', '묶인 그려봄 계정', '만든 날', '마지막 로그인', '']}
+        head={['아이디', '할 수 있는 일', '묶인 그려봄 계정', '만든 날', '마지막 로그인', '비밀번호 바꾼 날', '']}
         empty="더한 관리자가 없어요."
         rows={(list ?? []).map((a) => [
           <code key="i">{a.id}</code>,
@@ -2021,6 +2203,7 @@ function AccountsTab() {
           a.userId ? <span key="u">{a.userNick ?? '(지워진 계정)'} <button type="button" className="btn btn-text btn-sm" onClick={async () => await confirmDialog(`‘${a.id}’ 와 ‘${a.userNick ?? '지워진 계정'}’ 의 연결을 풀까요? 다음에 처음 확인하는 그려봄 계정에 다시 묶여요.`) && api.adminUnlinkAccount(a.id).then(load, () => {})}>연결 풀기</button></span> : <span key="u" className="muted">아직 없음 · 처음 확인하는 계정에 묶여요</span>,
           formatDate(a.createdAt),
           a.lastLogin ? new Date(a.lastLogin).toLocaleString('ko-KR') : '아직 없음',
+          <span key="p" className={a.pwChangedAt && Date.now() - Date.parse(a.pwChangedAt) > 180 * 864e5 ? 'is-warn' : undefined}>{a.pwChangedAt ? formatDate(a.pwChangedAt) : '기록 없음'}{a.pwChangedAt && Date.now() - Date.parse(a.pwChangedAt) > 180 * 864e5 ? ' · 180일 지남' : ''}</span>,
           <span key="a" className="row-actions">
             <button type="button" className="btn btn-text btn-sm" onClick={() => { const pw = window.prompt(`‘${a.id}’ 의 새 비밀번호 (12자 이상)`); if (pw) save(a.id, a.role, pw, '비밀번호를 바꿨어요.') }}>비밀번호 바꾸기</button>
             <button type="button" className="btn btn-text btn-sm danger" onClick={async () => await confirmDialog(`‘${a.id}’ 관리자 계정을 지울까요? 바로 로그아웃돼요.`) && api.adminDeleteAccount(a.id).then(load, () => {})}>지우기</button>
@@ -2172,7 +2355,7 @@ function InquiryBody({ q, onDone }: { q: Awaited<ReturnType<typeof api.adminInqu
       <p className="muted small">{q.member ? `회원 · ${q.nickname}` : '탈퇴했거나 예전에 로그인 없이 남긴 문의'}{q.contact && <> · 예전에 적은 연락처 <code>{q.contact}</code></>}</p>
       <label className="field">
         <span className="field-label">이용자에게 보낼 답 <small className="muted">{answer.length}/2000</small> {q.answeredAt && <small className="muted">· {new Date(q.answeredAt).toLocaleString('ko-KR')}에 보냄</small>}</span>
-        <textarea rows={4} maxLength={2000} value={answer} placeholder="여기 적은 답은 문의한 사람의 ‘문의하기 → 내 문의’ 에 보이고, 기록 모아보기에 ‘새 답’ 으로 알려요." onChange={(e) => setAnswer(e.target.value)} />
+        <textarea rows={4} maxLength={2000} value={answer} placeholder="여기 적은 답은 문의한 사람의 ‘문의하기 → 내 문의’ 에 보이고, 기록 모아보기에 ‘새 답’ 으로 알려요." onChange={(e) => setAnswer(e.target.value)} /><NearLimit n={answer.length} max={2000} />
       </label>
       <div className="field-row">
         <label className="field"><span className="field-label">상태</span>
@@ -2302,6 +2485,7 @@ function UpdateCard() {
     <section className="card update-card" role="status">
       <strong>새 버전 {u.tag} 이 나왔어요</strong>
       <span className="muted small">{formatDate(u.publishedAt)} · 지금은 v{__APP_VERSION__}</span>
+      {u.body && <pre className="update-body">{u.body}</pre>}
       <p className="muted small">올리기 전에 꼭 DB 백업을 내려받고, 릴리스 안내를 읽어 주세요.</p>
       <a className="btn btn-ghost btn-sm" href={u.url} target="_blank" rel="noreferrer">릴리스 보기 ↗</a>
     </section>

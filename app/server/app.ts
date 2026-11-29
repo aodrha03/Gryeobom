@@ -32,6 +32,12 @@ interface Ctx {
 const COOKIE = 'gb_session'
 const HOUR = 3600_000
 const now = () => new Date().toISOString()
+/** 오늘 날짜 YYYY-MM-DD (한국 시간) — 소식 예약 비교용 */
+/** 이번 주 활동으로 낼 수 있는 선 하나 활동 key (src/pages/Activities.tsx ONE_LINE 과 같이 고친다) */
+const TASK_KEYS = ['today', 'week', 'year', 'school', 'first']
+const todayKST = () => new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10)
+/** 약관 · 처리방침 문서의 시행일. src/pages/Legal.tsx 의 POLICY_DATE 와 함께 고친다 (관리자 ‘사이트 설정 → 시행일’ 과 다르면 점검에 경고) */
+export const POLICY_DATE_ISO = '2026-12-05'
 const newId = () => randomBytes(12).toString('base64url')
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 const str = (x: unknown, max: number) => (typeof x === 'string' ? x.slice(0, max) : '')
@@ -79,9 +85,9 @@ const newLinkCode = () => Array.from({ length: 8 }, () => LINK_CHARS[randomInt(L
 const REPORT_REASONS = ['hurt', 'privacy', 'danger', 'other']
 /** 웹 복원 때 백업에서 옮길 표. 관리자 세션 · 관리자 접속 기록은 지금 것을 그대로 둔다. */
 /** DB 초기화로 비우는 표: 회원과 회원이 만든 모든 것 (meta · 관리자 접속 기록 · IP 별칭은 남긴다) */
-const RESET_TABLES = ['inquiries', 'visit_hours', 'graph_versions', 'csp_reports', 'privacy_requests', 'attendance', 'events', 'orgs', 'cheers', 'posts', 'takedowns', 'reports', 'members', 'circles', 'links', 'answers', 'graphs', 'sessions', 'users']
+const RESET_TABLES = ['inquiries', 'visit_hours', 'graph_versions', 'csp_reports', 'privacy_requests', 'attendance', 'events', 'orgs', 'cheers', 'posts', 'takedowns', 'reports', 'group_notes', 'members', 'circles', 'links', 'answers', 'graphs', 'sessions', 'users']
 export const RESET_PHRASE = '모두 지우기'
-const RESTORE_TABLES = ['meta', 'users', 'sessions', 'graphs', 'circles', 'members', 'posts', 'cheers', 'links', 'ip_aliases', 'answers', 'reports', 'takedowns', 'events', 'attendance', 'orgs', 'privacy_requests', 'graph_versions', 'inquiries', 'purge_log']
+const RESTORE_TABLES = ['meta', 'users', 'sessions', 'graphs', 'circles', 'members', 'group_notes', 'posts', 'cheers', 'links', 'ip_aliases', 'answers', 'reports', 'takedowns', 'events', 'attendance', 'orgs', 'privacy_requests', 'graph_versions', 'inquiries', 'purge_log']
 /** 핸들러가 응답을 직접 썼을 때 (파일 내려받기) */
 const RAW = Symbol('raw')
 
@@ -98,6 +104,7 @@ function sanitizeGraph(raw: any, id: string): LifeGraph {
     timeScale: ['year', 'month', 'hour'].includes(raw.timeScale) ? raw.timeScale : 'age',
     ...(raw.monthRange === 'recent12' || raw.monthRange === 'thisYear' ? { monthRange: raw.monthRange } : {}),
     ...(['rose', 'sage', 'sand', 'lilac'].includes(raw.lineColor) ? { lineColor: raw.lineColor } : {}),
+    ...(['straight', 'step', 'mixed'].includes(raw.lineShape) ? { lineShape: raw.lineShape } : {}), // 1.3.2: 선 모양 (부드럽게는 기본이라 안 적는다)
     ...(['career', 'relation', 'school'].includes(raw.questionSet) ? { questionSet: raw.questionSet } : {}),
     // 시각(hour)은 10분 단위 소수까지 둔다
     startPoint: raw.timeScale === 'hour' ? Math.round(num(raw.startPoint) * 1000) / 1000 : int(raw.startPoint),
@@ -124,6 +131,7 @@ function sanitizeGraph(raw: any, id: string): LifeGraph {
       showOnGraph: e?.showOnGraph !== false,
       ...(e?.turningPoint === true ? { turningPoint: true } : {}),
       ...(['basic', 'career', 'relation', 'school'].includes(e?.questionSet) ? { questionSet: e.questionSet } : {}),
+      ...(e?.shapeFrom === 'straight' || e?.shapeFrom === 'step' ? { shapeFrom: e.shapeFrom } : {}),
     })),
     currentReflection: {
       changed: str(r.changed, 1000),
@@ -182,12 +190,14 @@ export function sanitizePrompts(raw: any): GroupPrompts {
     return Object.keys(o).length ? o : undefined
   }
   const moments = list(raw?.moments, 8, 40), present = list(raw?.present, 8, 60)
+  const words = list(raw?.words, 12, 12) // 1.3.2: 모임의 마음 단어 (감정 칩 · 단어 카드 앞에 나온다)
   const reflect = keyed(raw?.reflect, ['feeling', 'why', 'now', 'toPast', 'fromPast'])
   const nowQ = keyed(raw?.now, ['changed', 'word', 'influence', 'message', 'oneLine'])
   if (moments.length) out.moments = moments
   if (reflect) out.reflect = reflect
   if (nowQ) out.now = nowQ
   if (present.length) out.present = present
+  if (words.length) out.words = words
   return out
 }
 const readPrompts = (s: string): GroupPrompts | null => (s ? JSON.parse(s) : null)
@@ -253,7 +263,7 @@ export interface Developer { name: string; org: string; contact: string; url: st
 export interface Operator { name: string; contact: string }
 
 /** 화면에 보이는 사이트 설정 (/config). .env 가 기본이고, 관리자 화면에서 고칠 수 있다. */
-export interface Site { publicUrl: string | null; developer: Developer | null; operator: Operator | null; /** 푸터 한 줄 (운영 기관 홍보 등, 비우면 안 보임) */ footer?: string; /** 약관 · 처리방침 시행일 YYYY-MM-DD (비우면 화면의 기본 날짜) */ policyDate?: string }
+export interface Site { publicUrl: string | null; developer: Developer | null; operator: Operator | null; /** 푸터 한 줄 (운영 기관 홍보 등, 비우면 안 보임) */ footer?: string; /** 약관 · 처리방침 시행일 YYYY-MM-DD (비우면 화면의 기본 날짜) */ policyDate?: string; /** 이용약관 · 처리방침을 다른 곳(운영자 홈페이지)에 둘 때 그 주소. 있으면 /terms · /privacy 가 그리로 넘어간다 */ termsUrl?: string; privacyUrl?: string }
 
 /** 관리자가 고친 사이트 설정 검증. 화면에 그대로 보이므로 길이를 자르고, 주소는 http(s) · 문의처는 이메일만. */
 function sanitizeSite(b: any): Site {
@@ -282,6 +292,8 @@ function sanitizeSite(b: any): Site {
     operator: operator.name || operator.contact ? operator : null,
     footer: t(b?.footer, 80),
     policyDate: policyDate(b?.policyDate),
+    termsUrl: url(b?.termsUrl, '이용약관 주소'),
+    privacyUrl: url(b?.privacyUrl, '개인정보 처리방침 주소'),
   }
 }
 
@@ -305,6 +317,9 @@ export interface AppOptions {
   /** 사이트 아래 ‘만든 사람’ 탭에 보일 정보 (.env 의 DEV_*) */
   developer?: Developer | null
   operator?: Operator | null
+  /** 이용약관 · 처리방침을 밖에 둘 때의 주소 (.env 의 TERMS_URL · PRIVACY_URL) */
+  termsUrl?: string
+  privacyUrl?: string
   /** 공유 링크에 쓸 대표 주소 (예: https://geuryeobom.kr). 없으면 화면이 지금 주소를 쓴다 */
   publicUrl?: string | null
   /** 개발 테스트 서버인지 (개발용 배포 묶음의 DEV_SERVER=true). 정식 버전은 늘 false → DB 초기화가 없다 */
@@ -323,15 +338,17 @@ export function createApp(db: Db, opts: AppOptions) {
   const run = (sql: string, ...p: any[]) => db.prepare(sql).run(...p)
 
   // 수련관 · 교실은 여럿이 IP 하나를 같이 쓰므로 IP 기준은 넉넉하게, 사람(이름) 기준은 빡빡하게.
-  const signupLimit = limiter(60, 15 * 60_000)
+  // 1.3.2 점검: 학교 · 수련관은 수십~백 명이 같은 공인 IP 로 한꺼번에 가입한다 (60 이면 61번째부터 막혔음) → 300. 이름 기준 제한(names)과 중복 시도 세기는 그대로
+  const signupLimit = limiter(300, 15 * 60_000)
   const authLimit = limiter(30, 15 * 60_000)
   // 같은 이름으로 생일을 하나씩 맞혀 보는 것 막기 (IP 가 달라도): 15분에 10번, 하루에 30번.
   // 로그인 · 가입(이미 있음) · 초대 링크 가입 모두 이 한 곳을 거친다 — 한 길만 막으면 다른 길로 맞혀 볼 수 있다.
   const nameShort = limiter(10, 15 * 60_000)
   const nameDay = limiter(30, 24 * HOUR)
+  // 1.3.2 점검 메모: 이름 기준 잠금은 남이 내 이름으로 틀리게 찍으면 나도 15분 기다리게 되는 단점이 있지만, IP 를 바꿔 가며 생일을 맞혀 보는 것을 막는 상한이라 그대로 둔다 (테스트 ‘[보안] 초대 링크 · 가입으로 …’ 가 지킴)
   const names = {
-    check: (k: string) => (nameShort.check(k), nameDay.check(k)),
-    hit: (k: string) => (nameShort.hit(k), nameDay.hit(k)),
+    check: (k: string, _ip = '') => (nameShort.check(k), nameDay.check(k)),
+    hit: (k: string, _ip = '') => (nameShort.hit(k), nameDay.hit(k)),
   }
   /** 만 14세 미만 생일로 가입하려다 막힌 이름(변환값) → 풀리는 시각 */
   const youngNames = new Map<string, number>()
@@ -341,10 +358,11 @@ export function createApp(db: Db, opts: AppOptions) {
 
   const reportLimit = limiter(20, HOUR) // 신고 (사람 기준)
   const cspLimit = limiter(60, HOUR) // 보안 정책 위반 보고 (IP 기준)
-  const contactLimit = limiter(5, HOUR) // 문의하기 (IP 기준)
+  const contactLimit = limiter(60, HOUR) // 문의하기 (IP 기준 · 1.3.2 점검: 한 학교가 같은 IP 라 5 는 여섯 번째 학생부터 막혔음)
+  const contactUserLimit = limiter(5, HOUR) // 문의하기 (사람 기준)
   const adminLimit = limiter(5, 15 * 60_000)
   // 여러 IP 로 나눠 관리자 비밀번호를 맞혀 보는 것 막기: 모든 IP 를 합쳐 한 시간에 틀린 시도 50번까지
-  const adminAll = limiter(50, HOUR)
+  const adminAll = limiter(200, HOUR) // 1.3.2 점검: 50 이면 IP 10개로 운영자를 한 시간 잠글 수 있었음
   /** 관리자 ‘요청 제한 · 차단’ 에 보일 것: [이름, 무엇으로 세는지, 제한] */
   const LIMITS: [string, 'ip' | 'name' | 'user' | 'all', ReturnType<typeof limiter>][] = [
     ['가입', 'ip', signupLimit], ['로그인', 'ip', authLimit], ['같은 이름 (15분)', 'name', nameShort], ['같은 이름 (하루)', 'name', nameDay],
@@ -412,13 +430,16 @@ export function createApp(db: Db, opts: AppOptions) {
   }
 
   // 공용 PC를 생각해 기본은 브라우저를 닫으면 끝나는 세션(서버 쪽 12시간). '로그인 유지'일 때만 30일.
-  function startSession(res: ServerResponse, userId: string, remember: boolean) {
+  /** 로그인 유지: remember(true=30일) 또는 keep 7 · 30 (1.3.2). 아니면 브라우저를 닫을 때까지(12시간) */
+  const keepOf = (b: any): number => (b?.keep === 7 ? 7 : b?.keep === 30 || b?.remember === true ? 30 : 0)
+  function startSession(res: ServerResponse, userId: string, remember: boolean | number) {
     const token = randomBytes(32).toString('base64url')
-    const ttl = remember ? 30 * 24 * HOUR : 12 * HOUR
+    const days = remember === true ? 30 : typeof remember === 'number' ? remember : 0
+    const ttl = days ? days * 24 * HOUR : 12 * HOUR
     run('DELETE FROM sessions WHERE expires_at < ?', now())
     run('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)', sha(token), userId, new Date(Date.now() + ttl).toISOString())
     seen(userId, '')
-    setCookie(res, token, remember ? ttl / 1000 : null)
+    setCookie(res, token, days ? ttl / 1000 : null)
   }
 
   const me = (c: Ctx) => {
@@ -442,7 +463,7 @@ export function createApp(db: Db, opts: AppOptions) {
   const isMember = (circleId: string, userId: string) => !!one('SELECT 1 FROM members WHERE circle_id = ? AND user_id = ?', circleId, userId)
   /** 모임과 그 안에서 나의 자리. manager = 모임장 또는 공동 모임장 (모임 꾸리기 · 글 내리기) */
   const memberOf = (circleId: string, userId: string) => {
-    const circle = one<{ id: string; name: string; intro: string; code: string; owner_id: string; preset: string; role: string; topic: string; topic_at: string; news: string; news_at: string; closed_at: string; question_set: string; prompts: string; hidden: string }>(
+    const circle = one<{ id: string; name: string; intro: string; code: string; owner_id: string; preset: string; role: string; topic: string; topic_at: string; news: string; news_at: string; news_from: string; task: string; task_from: string; closed_at: string; question_set: string; prompts: string; hidden: string }>(
       'SELECT c.*, m.role FROM circles c JOIN members m ON m.circle_id = c.id WHERE c.id = ? AND m.user_id = ?',
       circleId, userId,
     )
@@ -466,6 +487,7 @@ export function createApp(db: Db, opts: AppOptions) {
 
   /** 모임에 나누기 · 다시 나누기. ‘무엇을 나눌지’도 같이 두어, 그래프를 고치면 다시 만든다. 기간이 잘못된 그래프면 null. */
   const upsertPost = (circleId: string, userId: string, g: LifeGraph, o: PostOptions): string | null => {
+    if (one<{ closed_at: string }>('SELECT closed_at FROM circles WHERE id = ?', circleId)?.closed_at) return null // 1.3.2 점검: 끝낸 모임은 그래프를 고쳐도 다시 나눠지지 않는다
     const shared = sanitizeShared(postShared(g, o))
     if (!shared) return null
     const data = JSON.stringify(shared), options = JSON.stringify(o)
@@ -499,7 +521,16 @@ export function createApp(db: Db, opts: AppOptions) {
   /* ───── 계정 ───── */
 
   // 실험(로그인 하나로): 관리자로 연결된 계정이면 adminRole (메뉴에 ‘관리자’ 를 보이게)
-  on('GET', '/me', (c) => ({ user: c.user, adminRole: lab('onelogin') && c.user ? one<{ r: string }>('SELECT admin_role AS r FROM users WHERE id = ?', c.user.id)?.r ?? '' : '' }))
+  // 1.3.2: 보기 설정(밝기 · 글자 · 종이 결 …)을 계정에도 — 다른 기기에서 로그인하면 따라온다
+  const VIEW_KEYS = ['theme', 'text', 'quiet', 'easy', 'paper'] as const
+  on('PUT', '/me/view', (c) => {
+    const u = me(c)
+    const v: Record<string, unknown> = {}
+    for (const k of VIEW_KEYS) if (c.body?.[k] !== undefined) v[k] = typeof c.body[k] === 'boolean' ? c.body[k] : str(c.body[k], 10)
+    run('UPDATE users SET view = ? WHERE id = ?', JSON.stringify(v), u.id)
+    return { view: v }
+  })
+  on('GET', '/me', (c) => ({ user: c.user, view: c.user ? (() => { try { return JSON.parse(one<{ view: string }>('SELECT view FROM users WHERE id = ?', c.user.id)?.view || 'null') } catch { return null } })() : null, adminRole: lab('onelogin') && c.user ? one<{ r: string }>('SELECT admin_role AS r FROM users WHERE id = ?', c.user.id)?.r ?? '' : '' }))
 
   // 내 그래프에 since 이후 도착한 응원. 누가 보냈는지는 내려주지 않는다.
   on('GET', '/me/cheers', (c) => {
@@ -519,14 +550,14 @@ export function createApp(db: Db, opts: AppOptions) {
    * ‘이미 있음’(409)은 그 이름+생일이 맞다는 신호라, 만들기 시도는 이름 기준 횟수에 센다.
    */
   function createUser(c: Ctx, key: string, nameKey: string): User {
-    names.check(nameKey)
+    names.check(nameKey, c.ip)
     signupLimit.check(c.ip)
     if (c.body.agree !== true) throw new HttpError(400, '이용약관과 개인정보 처리방침에 동의해 주세요.')
     if (c.body.age14 !== true) throw new HttpError(400, '만 14세 이상인지 확인해 주세요.')
     const nickname = clean(c.body.nickname)
     if (nickname.length < 1 || nickname.length > 12) throw new HttpError(400, '별명은 1~12자로 정해 주세요.')
     signupLimit.hit(c.ip) // 성공 · 중복 시도는 센다 (계정 대량 생성 · 가입 여부 떠보기 방지)
-    names.hit(nameKey)
+    names.hit(nameKey, c.ip)
     if (one('SELECT 1 FROM users WHERE login_key = ?', key)) {
       throw new HttpError(409, '같은 이름과 생년월일로 만든 계정이 이미 있어요. 로그인해 주세요.')
     }
@@ -546,7 +577,7 @@ export function createApp(db: Db, opts: AppOptions) {
     }
     const user = { id: newId(), nickname }
     run('INSERT INTO users (id, login_key, nickname, created_at, agreed_at) VALUES (?, ?, ?, ?, ?)', user.id, key, nickname, now(), now())
-    startSession(c.res, user.id, c.body.remember === true)
+    startSession(c.res, user.id, keepOf(c.body))
     return user
   }
 
@@ -558,15 +589,15 @@ export function createApp(db: Db, opts: AppOptions) {
   on('POST', '/auth/login', (c) => {
     authLimit.check(c.ip)
     const { key, nameKey } = loginKey(c.body)
-    names.check(nameKey)
+    names.check(nameKey, c.ip)
     const row = one<User>('SELECT id, nickname FROM users WHERE login_key = ?', key)
     if (!row) {
       authLimit.hit(c.ip)
-      names.hit(nameKey)
+      names.hit(nameKey, c.ip)
       throw new HttpError(401, '이름이나 생년월일이 맞지 않아요. 처음이라면 ‘처음이에요’에서 시작해 주세요.')
     }
     authLimit.reset(c.ip)
-    startSession(c.res, row.id, c.body.remember === true)
+    startSession(c.res, row.id, keepOf(c.body))
     return { user: row }
   })
 
@@ -579,11 +610,29 @@ export function createApp(db: Db, opts: AppOptions) {
   })
 
   // 계정과 모든 기록 지우기. 이름과 생년월일을 한 번 더 확인한다.
+  /** 1.3.2 점검: 모임장 계정이 지워지면 circles.owner_id CASCADE 로 모임 · 모든 사람의 나눈 선 · 일정이 통째로 사라졌다 (100명 점검에서 발견).
+   *  관리자 지움 · 휴면 정리 때는 공동 모임장 → 도우미 → 먼저 들어온 사람에게 모임장을 넘기고, 혼자인 모임만 함께 지운다. */
+  const handOverGroups = (userId: string) => {
+    let moved = 0
+    for (const c of all<{ id: string }>('SELECT id FROM circles WHERE owner_id = ?', userId)) {
+      const next = one<{ user_id: string }>("SELECT user_id FROM members WHERE circle_id = ? AND user_id <> ? ORDER BY CASE role WHEN 'co' THEN 0 WHEN 'helper' THEN 1 ELSE 2 END, joined_at, rowid LIMIT 1", c.id, userId)
+      if (!next) continue
+      run('UPDATE circles SET owner_id = ? WHERE id = ?', next.user_id, c.id)
+      run("UPDATE members SET role = '' WHERE circle_id = ? AND user_id = ?", c.id, next.user_id)
+      moved++
+    }
+    return moved
+  }
+  /** 다른 사람이 함께 있는 모임의 모임장인지 (스스로 탈퇴할 때는 먼저 넘기게 한다) */
+  const leadsOthers = (userId: string) => all<{ name: string }>('SELECT c.name FROM circles c WHERE c.owner_id = ? AND EXISTS (SELECT 1 FROM members m WHERE m.circle_id = c.id AND m.user_id <> ?)', userId, userId).map((r) => r.name)
+
   on('POST', '/me/delete', (c) => {
     const u = me(c)
     if (!one('SELECT 1 FROM users WHERE id = ? AND login_key = ?', u.id, loginKey(c.body).key)) {
       throw new HttpError(401, '이름이나 생년월일이 맞지 않아요.')
     }
+    const leading = leadsOthers(u.id)
+    if (leading.length) throw new HttpError(400, `‘${leading[0]}’${leading.length > 1 ? ` 외 ${leading.length - 1}곳` : ''} 의 모임장이에요. 계정을 지우면 모임과 모임 사람들이 나눈 선이 함께 사라져요. 먼저 모임 화면에서 다른 사람에게 모임장을 넘기거나 모임을 없애 주세요.`)
     run('DELETE FROM users WHERE id = ?', u.id)
     run('DELETE FROM admin_sessions WHERE user_id = ?', u.id)
     logPurge('탈퇴', 1)
@@ -593,7 +642,7 @@ export function createApp(db: Db, opts: AppOptions) {
   /* ───── 내 그래프 ───── */
 
   on('GET', '/graphs', (c) =>
-    all<{ data: string }>('SELECT data FROM graphs WHERE user_id = ? ORDER BY updated_at DESC', me(c).id).map((r) => JSON.parse(r.data)),
+    all<{ id: string; data: string }>('SELECT id, data FROM graphs WHERE user_id = ? ORDER BY updated_at DESC', me(c).id).flatMap((r) => { try { return [JSON.parse(r.data)] } catch { console.error('[그래프] 읽지 못함', r.id); return [] } }), // 1.3.2 점검: 한 줄이 깨져도 나머지는 보이게
   )
 
   on('GET', '/graphs/:id', (c) => ownGraph(c.params.id, me(c).id))
@@ -673,15 +722,20 @@ export function createApp(db: Db, opts: AppOptions) {
 
   on('GET', '/groups', (c) => {
     const u = me(c)
-    return all<{ id: string; name: string; isOwner: number; role: string; memberCount: number; topic: string; topicAt: string; news: string; newsAt: string; closedAt: string; hidden: string }>(
-      `SELECT c.id, c.name, c.owner_id = ? AS isOwner, m.role, c.topic, c.topic_at AS topicAt, c.news, c.news_at AS newsAt, c.closed_at AS closedAt, c.hidden,
+    return all<{ id: string; name: string; isOwner: number; role: string; memberCount: number; topic: string; topicAt: string; news: string; newsAt: string; newsFrom: string; task: string; taskFrom: string; closedAt: string; hidden: string }>(
+      `SELECT c.id, c.name, c.owner_id = ? AS isOwner, m.role, c.topic, c.topic_at AS topicAt, c.news, c.news_at AS newsAt, c.news_from AS newsFrom, c.task, c.task_from AS taskFrom, c.closed_at AS closedAt, c.hidden,
               (SELECT COUNT(*) FROM members WHERE circle_id = c.id) AS memberCount
          FROM circles c JOIN members m ON m.circle_id = c.id
         WHERE m.user_id = ? ORDER BY m.joined_at DESC`,
       u.id, u.id,
-    ).map(({ isOwner, role, hidden, ...g }) => {
+    ).map(({ isOwner, role, hidden, newsFrom, taskFrom, ...g }) => {
       const off = readHidden(hidden)
-      return { ...g, news: off.includes('news') ? '' : g.news, newsAt: off.includes('news') ? '' : g.newsAt, topic: off.includes('topic') ? '' : g.topic, topicAt: off.includes('topic') ? '' : g.topicAt, role: isOwner === 1 ? 'owner' : role === 'co' ? 'co' : role === 'helper' ? 'helper' : 'member', nextEvent: lab('group') && !off.includes('events') ? nextEventOf(g.id) : null }
+      // 1.3.2: 예약한 소식은 그날이 오기 전엔 모임장 · 공동 모임장 · 도우미에게만 (예약 표시와 함께)
+      const crewRole = isOwner === 1 || role === 'co' || role === 'helper'
+      const scheduled = !!newsFrom && newsFrom > todayKST()
+      if (scheduled && !crewRole) off.push('news')
+      const taskLater = !!taskFrom && taskFrom > todayKST()
+      return { ...g, ...(scheduled && crewRole ? { newsFrom } : {}), ...(taskLater && crewRole ? { taskFrom } : {}), task: lab('group') && !(taskLater && !crewRole) ? g.task : '', news: off.includes('news') ? '' : g.news, newsAt: off.includes('news') ? '' : g.newsAt, topic: off.includes('topic') ? '' : g.topic, topicAt: off.includes('topic') ? '' : g.topicAt, role: isOwner === 1 ? 'owner' : role === 'co' ? 'co' : role === 'helper' ? 'helper' : 'member', nextEvent: lab('group') && !off.includes('events') ? nextEventOf(g.id) : null }
     })
   })
 
@@ -696,7 +750,7 @@ export function createApp(db: Db, opts: AppOptions) {
     return { id, code }
   })
 
-  /** 기능 묶음이 꺼져 있으면 없는 주소로. 개발 테스트 서버는 모두 켜짐 · 정식은 OFFICIAL 묶음(1.1.0~)과 관리자가 켠 묶음 (지금은 보호자 동의만 스위치) */
+  /** 기능 묶음이 꺼져 있으면 없는 주소로. 개발 테스트 서버는 모두 켜짐 · 정식은 OFFICIAL 묶음(1.1.0~)과 관리자가 켠 묶음 (지금은 로그인 하나로 · 사이트 지도 보드) */
   const labs = (k: Flag) => {
     if (!lab(k)) throw new HttpError(404, '찾을 수 없어요.')
   }
@@ -810,8 +864,13 @@ export function createApp(db: Db, opts: AppOptions) {
     ).map((r) => ({ graphId: r.id, title: (JSON.parse(r.data) as LifeGraph).title }))
     // 모임장이 끈 것은 내려 주지 않는다 (소식 · 일정 자체는 남아 있어서 다시 켜면 그대로 보인다)
     const hidden = readHidden(circle.hidden)
+    const scheduled = !!circle.news_from && circle.news_from > todayKST()
+    if (scheduled && !circle.crew) hidden.push('news') // 예약한 소식은 그날 전엔 회원에게 안 보인다
     return {
-      myUnposted, hidden,
+      myUnposted, hidden: readHidden(circle.hidden), ...(scheduled && circle.crew ? { newsFrom: circle.news_from } : {}), task: lab('group') && !(circle.task_from > todayKST() && !circle.manager) ? circle.task : '', ...(circle.task_from > todayKST() && circle.manager ? { taskFrom: circle.task_from } : {}),
+      // 1.3.2: 끝낸 모임의 한 줄 소감 — 모임장은 모두, 회원은 내 것만
+      notes: circle.manager ? all<{ nickname: string; text: string; at: string }>('SELECT u.nickname, n.text, n.at FROM group_notes n JOIN users u ON u.id = n.user_id WHERE n.circle_id = ? ORDER BY n.at', circle.id) : undefined,
+      myNote: one<{ text: string }>('SELECT text FROM group_notes WHERE circle_id = ? AND user_id = ?', circle.id, u.id)?.text ?? '',
       id: circle.id, name: circle.name, intro: circle.intro, topic: hidden.includes('topic') ? '' : circle.topic, topicAt: hidden.includes('topic') ? '' : circle.topic_at, news: hidden.includes('news') ? '' : circle.news, newsAt: hidden.includes('news') ? '' : circle.news_at, isOwner, isManager: circle.manager, closedAt: circle.closed_at, questionSet: lab('group') ? circle.question_set : '', prompts: lab('group') ? readPrompts(circle.prompts) : null, isHelper: circle.helper,
       events: lab('group') && !hidden.includes('events') ? eventsOf(circle.id, u.id) : [],
       orgs: circle.manager && lab('org') ? all<{ id: string; name: string }>('SELECT id, name FROM orgs WHERE EXISTS (SELECT 1 FROM json_each(circle_ids) WHERE value = ?)', circle.id) : undefined,
@@ -856,8 +915,24 @@ export function createApp(db: Db, opts: AppOptions) {
     const u = me(c)
     const circle = memberOf(c.params.id, u.id)
     if (!circle.manager) throw new HttpError(403, '모임장 · 공동 모임장만 볼 수 있어요.')
-    return reportOf(circle.id)
+    // 1.3.2: ?from&to 가 있으면 그 기간 표도 (이번 달 · 지난달 나란히 보기)
+    const q = new URL(c.req.url ?? '', 'http://x').searchParams
+    const ymd = (x: string | null) => (x && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : null)
+    const from = ymd(q.get('from')), to = ymd(q.get('to'))
+    return { ...reportOf(circle.id), period: from && to && to >= from ? periodFor(circle.id, from, to) : null }
   })
+  /** 기간 동안 생긴 것만 센 표 (한국 시간 날짜) — 모임 리포트 · 동아리 리포트가 같이 쓴다 */
+  const periodFor = (id: string, from: string, to: string) => {
+    const kst = (col: string) => `date(${col}, '+9 hours') BETWEEN ? AND ?`
+    return {
+      joined: one<{ n: number }>(`SELECT COUNT(*) AS n FROM members WHERE circle_id = ? AND ${kst('joined_at')}`, id, from, to)!.n,
+      graphs: one<{ n: number }>(`SELECT COUNT(*) AS n FROM graphs WHERE json_extract(data, '$.groupId') = ? AND ${kst("json_extract(data, '$.createdAt')")}`, id, from, to)!.n,
+      posts: one<{ n: number }>(`SELECT COUNT(*) AS n FROM posts WHERE circle_id = ? AND ${kst('created_at')}`, id, from, to)!.n,
+      cheers: one<{ n: number }>(`SELECT COUNT(*) AS n FROM cheers ch JOIN posts p ON p.id = ch.post_id WHERE p.circle_id = ? AND ${kst('ch.created_at')}`, id, from, to)!.n,
+      events: one<{ n: number }>('SELECT COUNT(*) AS n FROM events WHERE circle_id = ? AND day BETWEEN ? AND ?', id, from, to)!.n,
+      attended: one<{ n: number }>('SELECT COUNT(*) AS n FROM attendance a JOIN events e ON e.id = a.event_id WHERE e.circle_id = ? AND e.day BETWEEN ? AND ?', id, from, to)!.n,
+    }
+  }
   /** 모임 리포트: 누가 그렸는지 없이 모임 전체의 흐름 (모임장 · 동아리 담당자) */
   function reportOf(circleId: string) {
     const circle = { id: circleId }
@@ -885,6 +960,7 @@ export function createApp(db: Db, opts: AppOptions) {
     return {
       members, sharers, posts: posts.length, newPosts: posts.filter((p) => p.created_at >= week).length,
       drawing: bound.n - bound.done, done: bound.done, cheers, moments, enough,
+      lastPostAt: posts.reduce<string | null>((m, p) => (!m || p.created_at > m ? p.created_at : m), null), // 1.3.2: 조용한 모임 표시용
       scores: enough ? scores : null,
       labels: enough ? [...labels].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([label, n]) => ({ label, n })) : null,
     }
@@ -911,8 +987,9 @@ export function createApp(db: Db, opts: AppOptions) {
     if (!ev) throw new HttpError(404, '일정을 찾을 수 없어요.')
     if (ev.day > todayKst()) throw new HttpError(400, '활동 날부터 참여를 남길 수 있어요.')
     if (ev.day < daysAgoKst(7)) throw new HttpError(400, '지난 지 7일이 넘은 활동이에요.')
-    if (one('SELECT 1 FROM attendance WHERE event_id = ? AND user_id = ?', c.params.eid, u.id)) run('DELETE FROM attendance WHERE event_id = ? AND user_id = ?', c.params.eid, u.id)
-    else run('INSERT INTO attendance (event_id, user_id, at) VALUES (?, ?, ?)', c.params.eid, u.id, now())
+    const already = !!one('SELECT 1 FROM attendance WHERE event_id = ? AND user_id = ?', c.params.eid, u.id)
+    if (already && c.body.set !== true) run('DELETE FROM attendance WHERE event_id = ? AND user_id = ?', c.params.eid, u.id) // 1.3.2: set=true(QR) 면 남기기만
+    else if (!already) run('INSERT INTO attendance (event_id, user_id, at) VALUES (?, ?, ?)', c.params.eid, u.id, now())
     return { mine: !!one('SELECT 1 FROM attendance WHERE event_id = ? AND user_id = ?', c.params.eid, u.id), count: one<{ n: number }>('SELECT COUNT(*) AS n FROM attendance WHERE event_id = ?', c.params.eid)!.n }
   })
 
@@ -926,8 +1003,8 @@ export function createApp(db: Db, opts: AppOptions) {
     let code = newCode()
     while (one('SELECT 1 FROM circles WHERE code = ?', code)) code = newCode()
     const id = newId()
-    run('INSERT INTO circles (id, name, intro, code, owner_id, created_at, preset, topic, topic_at, question_set, prompts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, name, src.intro, code, u.id, now(), src.preset, src.topic, src.topic ? now() : '', src.question_set, src.prompts)
+    run('INSERT INTO circles (id, name, intro, code, owner_id, created_at, preset, topic, topic_at, question_set, prompts, task) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, name, src.intro, code, u.id, now(), src.preset, src.topic, src.topic ? now() : '', src.question_set, src.prompts, src.task) // 1.3.2: 질문 · 단어(prompts) · 이번 주 활동까지
     run('INSERT INTO members (circle_id, user_id, joined_at) VALUES (?, ?, ?)', id, u.id, now())
     return { id, code }
   })
@@ -955,7 +1032,10 @@ export function createApp(db: Db, opts: AppOptions) {
   })
 
   // 실험: 동아리 담당자 — 맡은 동아리의 모임 리포트만 모아 본다 (개인 기록은 없다)
-  type OrgRow = { id: string; name: string; circle_ids: string; manager_ids: string; created_at: string; invite: string; code: string; agreed: string }
+  type OrgRow = { id: string; name: string; circle_ids: string; manager_ids: string; created_at: string; invite: string; code: string; agreed: string; logo: string; invite_until: string; notes: string; linked: string }
+  const jsonOf = <T,>(s: string, fallback: T): T => { try { return s ? JSON.parse(s) : fallback } catch { return fallback } }
+  /** 1.3.2: 모임이 동아리에 이어진 때 · 방법 기록 (담당자가 ‘모임 더하기’ · 모임장이 ‘연결 코드’) */
+  const markLinked = (o: OrgRow, circleId: string, how: 'manager' | 'code') => run('UPDATE orgs SET linked = ? WHERE id = ?', JSON.stringify({ ...jsonOf<Record<string, { at: string; how: string }>>(o.linked, {}), [circleId]: { at: now(), how } }), o.id)
   /** 동아리 연결 코드 (모임장이 자기 모임을 동아리에 이을 때). 없던 동아리면 이때 만든다 */
   const orgCode = (o: OrgRow) => {
     if (o.code) return o.code
@@ -1003,10 +1083,11 @@ export function createApp(db: Db, opts: AppOptions) {
     return mine.map((o) => {
       const v = orgView(o)
       // newsOff: 모임장이 ‘모임 소식’ 을 꺼 둔 모임 (동아리 소식 한 번에 올리기가 건너뛰는 곳)
-      const groups = v.groups.map((g) => ({ id: g.id, name: g.name, code: g.code, report: reportOf(g.id), period: periodOf(g.id), newsOff: readHidden(one<{ hidden: string }>('SELECT hidden FROM circles WHERE id = ?', g.id)?.hidden ?? '').includes('news') }))
+      const notes = jsonOf<Record<string, string>>(o.notes, {}), linked = jsonOf<Record<string, { at: string; how: string }>>(o.linked, {})
+      const groups = v.groups.map((g) => ({ id: g.id, name: g.name, code: isMember(g.id, u.id) ? g.code : '' /* 1.3.2 점검: 참여 코드는 들어가 있는 모임만 */, note: notes[g.id] ?? '', linkedAt: linked[g.id]?.at ?? '', linkedHow: linked[g.id]?.how ?? '', report: reportOf(g.id), period: periodOf(g.id), newsOff: readHidden(one<{ hidden: string }>('SELECT hidden FROM circles WHERE id = ?', g.id)?.hidden ?? '').includes('news') }))
       const sum = (k: 'members' | 'sharers' | 'posts' | 'moments' | 'cheers' | 'done' | 'drawing') => groups.reduce((t, g) => t + g.report[k], 0)
       return {
-        id: v.id, name: v.name, code: orgCode(o), invite: o.invite, managers: v.managers.map((m) => ({ id: m.id, nickname: m.nickname, me: m.id === u.id })), groups,
+        id: v.id, name: v.name, logo: o.logo, code: orgCode(o), invite: o.invite && (!o.invite_until || o.invite_until > now()) ? o.invite : '', inviteUntil: o.invite_until, managers: v.managers.map((m) => ({ id: m.id, nickname: m.nickname, me: m.id === u.id })), groups,
         total: { groups: groups.length, members: sum('members'), sharers: sum('sharers'), posts: sum('posts'), moments: sum('moments'), cheers: sum('cheers'), done: sum('done'), drawing: sum('drawing') },
       }
     })
@@ -1046,8 +1127,32 @@ export function createApp(db: Db, opts: AppOptions) {
     const o = myOrg(c.params.id, me(c).id)
     const name = clean(c.body.name).slice(0, 40)
     if (!name) throw new HttpError(400, '동아리 이름을 적어 주세요.')
-    run('UPDATE orgs SET name = ? WHERE id = ?', name, o.id)
-    return { name }
+    // 1.3.2: 로고(이모지 · 글자 2자까지) — 리포트 머리글 · 동아리 제목 앞에
+    const logo = c.body.logo === undefined ? o.logo : [...clean(c.body.logo)].slice(0, 2).join('')
+    run('UPDATE orgs SET name = ?, logo = ? WHERE id = ?', name, logo, o.id)
+    return { name, logo }
+  })
+  // 1.3.2: 모임장 연락 메모 (담당자만 보는 한 줄 · 80자 · 비우면 지움)
+  on('PUT', '/orgs/:id/groups/:gid/note', (c) => {
+    labs('org')
+    const o = myOrg(c.params.id, me(c).id)
+    if (!(JSON.parse(o.circle_ids) as string[]).includes(c.params.gid)) throw new HttpError(404, '이 동아리에 묶인 모임이 아니에요.')
+    const notes = jsonOf<Record<string, string>>(o.notes, {})
+    const text = cleanText(c.body.text, 80)
+    if (text) notes[c.params.gid] = text; else delete notes[c.params.gid]
+    run('UPDATE orgs SET notes = ? WHERE id = ?', JSON.stringify(notes), o.id)
+    return { text }
+  })
+  // 1.3.2: 맡은 모임 모두에 ‘이번 주 활동’ 한 번에 (끝낸 모임은 건너뜀 · 비우면 모두 내림)
+  on('PUT', '/orgs/:id/task', (c) => {
+    labs('org')
+    const o = myOrg(c.params.id, me(c).id)
+    const task = TASK_KEYS.includes(c.body.task) ? (c.body.task as string) : ''
+    let n = 0
+    for (const id of JSON.parse(o.circle_ids) as string[]) {
+      if (one<{ closed_at: string }>('SELECT closed_at FROM circles WHERE id = ?', id)?.closed_at === '') { run("UPDATE circles SET task = ?, task_from = '' WHERE id = ?", task, id); n++ }
+    }
+    return { task, groups: n }
   })
   on('DELETE', '/orgs/:id', (c) => {
     labs('org')
@@ -1068,8 +1173,9 @@ export function createApp(db: Db, opts: AppOptions) {
     labs('org')
     const o = myOrg(c.params.id, me(c).id)
     const token = randomBytes(18).toString('base64url')
-    run('UPDATE orgs SET invite = ? WHERE id = ?', token, o.id)
-    return { invite: token }
+    const until = new Date(Date.now() + 7 * 24 * HOUR).toISOString() // 1.3.2: 7일 지나면 꺼진다
+    run('UPDATE orgs SET invite = ?, invite_until = ? WHERE id = ?', token, until, o.id)
+    return { invite: token, inviteUntil: until }
   })
   on('DELETE', '/orgs/:id/invite', (c) => {
     labs('org')
@@ -1094,12 +1200,15 @@ export function createApp(db: Db, opts: AppOptions) {
     if (!memberOf(gid, u.id).manager) throw new HttpError(403, '내가 모임장 · 공동 모임장인 모임만 더할 수 있어요. 다른 모임은 그 모임장에게 연결 코드를 알려 주세요.')
     const ids = [...new Set([...(JSON.parse(o.circle_ids) as string[]), gid])]
     run('UPDATE orgs SET circle_ids = ? WHERE id = ?', JSON.stringify(ids), o.id)
+    markLinked(o, gid, 'manager')
     return { groups: ids.length }
   })
   on('DELETE', '/orgs/:id/groups/:gid', (c) => {
     labs('org')
     const o = myOrg(c.params.id, me(c).id)
     run('UPDATE orgs SET circle_ids = ? WHERE id = ?', JSON.stringify((JSON.parse(o.circle_ids) as string[]).filter((x) => x !== c.params.gid)), o.id)
+    const notes = jsonOf<Record<string, string>>(o.notes, {}), linked = jsonOf<Record<string, unknown>>(o.linked, {}); delete notes[c.params.gid]; delete linked[c.params.gid]
+    run('UPDATE orgs SET notes = ?, linked = ? WHERE id = ?', JSON.stringify(notes), JSON.stringify(linked), o.id) // 메모 · 이어진 기록도 함께
   })
   // 모임 쪽: 모임장 · 공동 모임장이 동아리의 연결 코드로 모임을 동아리에 잇거나 끊는다
   on('POST', '/groups/:id/org', (c) => {
@@ -1113,6 +1222,7 @@ export function createApp(db: Db, opts: AppOptions) {
       throw new HttpError(404, '그 연결 코드의 동아리를 찾지 못했어요. 동아리 담당자에게 한 번 더 확인해 주세요.')
     }
     run('UPDATE orgs SET circle_ids = ? WHERE id = ?', JSON.stringify([...new Set([...(JSON.parse(o.circle_ids) as string[]), c.params.id])]), o.id)
+    markLinked(o, c.params.id, 'code')
     return { id: o.id, name: o.name }
   })
   on('DELETE', '/groups/:id/org', (c) => {
@@ -1132,6 +1242,7 @@ export function createApp(db: Db, opts: AppOptions) {
     if (!o) throw new HttpError(404, '맡은 동아리를 찾을 수 없어요.')
     const news = cleanText(c.body.news, 300)
     const at = news ? now() : ''
+    const from = news && typeof c.body.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.body.from) && c.body.from > todayKST() ? c.body.from : '' // 1.3.2: 예약
     const ids = JSON.parse(o.circle_ids) as string[]
     // 1.3.0: 모임장이 ‘모임 소식’ 을 끈 모임은 건너뛴다 (올려도 그 모임 사람들에게 보이지 않으니, 담당자에게 몇 곳인지 알려 준다)
     let skipped = 0
@@ -1139,13 +1250,13 @@ export function createApp(db: Db, opts: AppOptions) {
       const row = one<{ hidden: string; closed_at: string }>('SELECT hidden, closed_at FROM circles WHERE id = ?', id)
       if (!row || row.closed_at) continue
       if (readHidden(row.hidden).includes('news')) { skipped++; continue }
-      run('UPDATE circles SET news = ?, news_at = ? WHERE id = ?', news, at, id)
+      run('UPDATE circles SET news = ?, news_at = ?, news_from = ? WHERE id = ?', news, at, from, id)
     }
-    return { news, newsAt: at, groups: ids.length - skipped, skipped }
+    return { news, newsAt: at, newsFrom: from, groups: ids.length - skipped, skipped }
   })
 
   // 실험: 동아리 담당자 초대 링크 — 관리자가 만들고, 로그인한 사람이 열어 ‘맡을게요’ 를 누르면 담당자가 된다 (한 번 쓰면 꺼진다)
-  const orgByInvite = (token: string) => (str(token, 64).length >= 16 ? one<OrgRow>("SELECT * FROM orgs WHERE invite <> '' AND invite = ?", str(token, 64)) : undefined)
+  const orgByInvite = (token: string) => (str(token, 64).length >= 16 ? one<OrgRow>("SELECT * FROM orgs WHERE invite <> '' AND invite = ? AND (invite_until = '' OR invite_until > ?)", str(token, 64), now()) : undefined)
   on('GET', '/org-invite/:token', (c) => {
     labs('org')
     linkMiss.check(c.ip)
@@ -1177,8 +1288,34 @@ export function createApp(db: Db, opts: AppOptions) {
     if (!memberOf(c.params.id, u.id).crew) throw new HttpError(403, '모임장 · 공동 모임장 · 도우미만 소식을 올릴 수 있어요.')
     const news = cleanText(c.body.news, 300)
     const at = news ? now() : ''
-    run('UPDATE circles SET news = ?, news_at = ? WHERE id = ?', news, at, c.params.id)
-    return { news, newsAt: at }
+    // 1.3.2: 보이기 시작할 날 (YYYY-MM-DD · 오늘 이후만 뜻이 있다 · 비우면 바로)
+    const from = news && typeof c.body.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.body.from) && c.body.from > todayKST() ? c.body.from : ''
+    run('UPDATE circles SET news = ?, news_at = ?, news_from = ? WHERE id = ?', news, at, from, c.params.id)
+    return { news, newsAt: at, newsFrom: from }
+  })
+
+  // 1.3.2: 끝낸 모임에 한 줄 소감 (회원 누구나 · 120자 · 비우면 지움) — 모임장만 모아 본다
+  on('PUT', '/groups/:id/note', (c) => {
+    labs('group')
+    const u = me(c)
+    const circle = memberOf(c.params.id, u.id)
+    if (!circle.closed_at) throw new HttpError(400, '모임을 끝낸 뒤에 소감을 남길 수 있어요.')
+    const text = cleanText(c.body.text, 120)
+    if (text) run('INSERT INTO group_notes (circle_id, user_id, text, at) VALUES (?, ?, ?, ?) ON CONFLICT(circle_id, user_id) DO UPDATE SET text = excluded.text, at = excluded.at', circle.id, u.id, text, now())
+    else run('DELETE FROM group_notes WHERE circle_id = ? AND user_id = ?', circle.id, u.id)
+    return { text }
+  })
+
+  // 1.3.2: 이번 주 활동 — 모임장이 ‘선 하나 활동’ 하나를 고르면 회원 첫 화면에 카드로 (key 는 src/pages/Activities.tsx ONE_LINE). 비우면 내린다
+  on('PUT', '/groups/:id/task', (c) => {
+    labs('group')
+    const u = me(c)
+    if (!memberOf(c.params.id, u.id).manager) throw new HttpError(403, '모임장 · 공동 모임장만 이번 주 활동을 정할 수 있어요.')
+    const task = TASK_KEYS.includes(c.body.task) ? (c.body.task as string) : ''
+    // 1.3.2: from (YYYY-MM-DD, 오늘 이후) 이 있으면 그날부터 회원에게 보인다 — ‘다음 주로 미루기’
+    const from = task && typeof c.body.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.body.from) && c.body.from > todayKST() ? c.body.from : ''
+    run('UPDATE circles SET task = ?, task_from = ? WHERE id = ?', task, from, c.params.id)
+    return { task, taskFrom: from }
   })
 
   // 1.3.0: 이 모임에서 안 쓰는 것 끄기 (모임장 · 공동 모임장) — 모임 소식 · 함께 그릴 주제 · 다가오는 활동. 끄면 모임 화면 · 첫 화면에서 사라지고, 켜면 그대로 돌아온다
@@ -1259,14 +1396,14 @@ export function createApp(db: Db, opts: AppOptions) {
     if (!user) {
       authLimit.check(c.ip)
       const { key, nameKey } = loginKey(c.body)
-      names.check(nameKey)
+      names.check(nameKey, c.ip)
       user = one<User>('SELECT id, nickname FROM users WHERE login_key = ?', key) ?? null
       if (user) {
         authLimit.reset(c.ip)
-        startSession(c.res, user.id, c.body.remember === true)
+        startSession(c.res, user.id, keepOf(c.body))
       } else if (c.body.nickname === undefined) {
         authLimit.hit(c.ip)
-        names.hit(nameKey)
+        names.hit(nameKey, c.ip)
         return { needSignup: true }
       } else {
         // 없는 이름+생일이면 새 계정을 만든다 — 이것도 그 이름으로 한 번 시도한 것으로 센다 (createUser)
@@ -1434,7 +1571,7 @@ export function createApp(db: Db, opts: AppOptions) {
   /* ───── 설정 · 관리자 ───── */
 
   // 화면에 보이는 사이트 설정: 관리자 화면에서 저장한 값이 있으면 그것, 없으면 .env
-  const envSite: Site = { publicUrl: opts.publicUrl ?? null, developer: opts.developer ?? null, operator: opts.operator ?? null }
+  const envSite: Site = { publicUrl: opts.publicUrl ?? null, developer: opts.developer ?? null, operator: opts.operator ?? null, termsUrl: opts.termsUrl || undefined, privacyUrl: opts.privacyUrl || undefined }
   const savedSite = () => {
     const row = one<{ value: string }>("SELECT value FROM meta WHERE key = 'site'")
     return row ? (JSON.parse(row.value) as Site) : null
@@ -1442,17 +1579,22 @@ export function createApp(db: Db, opts: AppOptions) {
   const site = () => savedSite() ?? envSite
 
   // 실험: 점검 모드 — 켜 두면 관리자 말고는 저장 · 가입 같은 바꾸는 요청을 잠시 막는다 (보기는 된다)
-  interface Maint { on: boolean; message: string; at: string }
+  interface Maint { on: boolean; message: string; at: string; /** 1.3.2: 예약 시작 시각 (ISO). 지나면 저절로 켜진다 */ from?: string }
   const maintenance = (): Maint | null => {
     if (!lab('ops')) return null
     const v = one<{ value: string }>("SELECT value FROM meta WHERE key = 'maintenance'")?.value
-    try { return v ? JSON.parse(v) : null } catch { return null }
+    try {
+      const m: Maint | null = v ? JSON.parse(v) : null
+      if (m && !m.on && m.from && m.from <= now()) return { ...m, on: true } // 예약 시각이 지나면 켜진 것으로
+      return m
+    } catch { return null }
   }
   on('GET', '/config', () => {
     const m = maintenance()
+    const soon = m && !m.on && m.from && Date.parse(m.from) - Date.now() < 60 * 60_000 ? m.from : '' // 1.3.2: 한 시간 안에 시작하면 미리 띠
     // 약관 · 처리방침 맨 위 ‘최근에 바뀐 점’: 관리자가 ‘약관 다시 동의’ 에 올린 바뀐 점 (회원에게 이미 보여 주는 같은 글)
     const t = lab('me') ? savedTerms() : null
-    return { ...site(), dev: !!opts.devServer, flags: FLAGS.filter((f) => lab(f.key)).map((f) => f.key), ...(m?.on ? { maintenance: { message: m.message, at: m.at } } : {}), ...(t ? { termsChange: t } : {}) }
+    return { ...site(), dev: !!opts.devServer, flags: FLAGS.filter((f) => lab(f.key)).map((f) => f.key), ...(m?.on ? { maintenance: { message: m.message, at: m.at } } : soon ? { maintenanceSoon: { message: m!.message, from: soon } } : {}), ...(t ? { termsChange: t } : {}) }
   })
   // 검색 엔진용 (1.3.0): 사이트맵 · robots — 공개 주소(관리자 설정 · .env PUBLIC_URL, 없으면 접속한 주소)로 만든다. 공개 화면 목록은 src/seo.ts 와 같다
   const PUBLIC_PAGES = ['/', '/welcome', '/activities', '/guide', '/example', '/share', '/credits', '/terms', '/privacy', '/contact', '/worksheet']
@@ -1467,7 +1609,7 @@ export function createApp(db: Db, opts: AppOptions) {
   })
   on('GET', '/robots.txt', (c) => {
     c.res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' })
-    c.res.end(`User-agent: *\nAllow: /\n# 개인 · 운영 화면은 검색에 나오지 않게\nDisallow: /admin\nDisallow: /api/\nDisallow: /s/\nDisallow: /join/\nDisallow: /guardian/\nDisallow: /groups/\nDisallow: /org\nDisallow: /my\nDisallow: /me\nDisallow: /graph/\nDisallow: /lines\nDisallow: /words\nDisallow: /letters\nDisallow: /inbox\nDisallow: /login\nDisallow: /board\nDisallow: /review\n\nSitemap: ${siteBase(c)}/sitemap.xml\n`)
+    c.res.end(`User-agent: *\nAllow: /\n# 개인 · 운영 화면은 검색에 나오지 않게\nDisallow: /admin\nDisallow: /api/\nDisallow: /s/\nDisallow: /join/\nDisallow: /groups/\nDisallow: /org\nDisallow: /my\nDisallow: /me\nDisallow: /graph/\nDisallow: /lines\nDisallow: /words\nDisallow: /letters\nDisallow: /inbox\nDisallow: /login\nDisallow: /board\nDisallow: /review\n\nSitemap: ${siteBase(c)}/sitemap.xml\n`)
     return RAW
   })
   on('GET', '/admin/maintenance', (c) => {
@@ -1478,7 +1620,8 @@ export function createApp(db: Db, opts: AppOptions) {
   on('PUT', '/admin/maintenance', (c) => {
     labs('ops')
     admin(c)
-    const m: Maint = { on: c.body.on === true, message: cleanText(c.body.message, 200), at: now() }
+    const from = typeof c.body.from === 'string' && !Number.isNaN(Date.parse(c.body.from)) && Date.parse(c.body.from) > Date.now() ? new Date(c.body.from).toISOString() : ''
+    const m: Maint = { on: c.body.on === true, message: cleanText(c.body.message, 200), at: now(), ...(from && c.body.on !== true ? { from } : {}) }
     run("INSERT INTO meta (key, value) VALUES ('maintenance', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(m))
     return m
   })
@@ -1619,7 +1762,7 @@ export function createApp(db: Db, opts: AppOptions) {
     let deleted = 0
     for (const id of ids) {
       if (one("SELECT 1 FROM users WHERE id = ? AND COALESCE(NULLIF(last_seen_at, ''), created_at) < ?", id, dormantSince(months))) {
-        run('DELETE FROM users WHERE id = ?', id)
+        handOverGroups(id); run('DELETE FROM users WHERE id = ?', id)
         deleted++
       }
     }
@@ -1629,6 +1772,8 @@ export function createApp(db: Db, opts: AppOptions) {
   on('GET', '/admin/errors', (c) => {
     labs('ops')
     admin(c)
+    // 1.3.2: ?group=1 이면 같은 메시지를 묶어 횟수 순으로
+    if (new URL(c.req.url ?? '/', 'http://x').searchParams.get('group') === '1') return all('SELECT message, COUNT(*) AS n, MAX(at) AS last, MIN(at) AS first, path FROM error_log GROUP BY message ORDER BY n DESC, last DESC LIMIT 50')
     return all('SELECT at, method, path, message, stack FROM error_log ORDER BY id DESC LIMIT 200')
   })
 
@@ -1688,7 +1833,7 @@ export function createApp(db: Db, opts: AppOptions) {
     labs('ops')
     owner(c)
     return all<{ id: string; role: string; createdAt: string; lastLogin: string | null; userId: string; userNick: string | null }>(
-      'SELECT a.id, a.role, a.created_at AS createdAt, (SELECT MAX(at) FROM admin_logins l WHERE l.who = a.id AND l.ok = 1) AS lastLogin, a.user_id AS userId, (SELECT nickname FROM users WHERE id = a.user_id) AS userNick FROM admin_accounts a ORDER BY a.created_at',
+      'SELECT a.id, a.role, a.created_at AS createdAt, a.pw_changed_at AS pwChangedAt, (SELECT MAX(at) FROM admin_logins l WHERE l.who = a.id AND l.ok = 1) AS lastLogin, a.user_id AS userId, (SELECT nickname FROM users WHERE id = a.user_id) AS userNick FROM admin_accounts a ORDER BY a.created_at',
     )
   })
   on('PUT', '/admin/accounts/:id', (c) => {
@@ -1709,9 +1854,9 @@ export function createApp(db: Db, opts: AppOptions) {
     const pw = str(c.body.password, 200)
     if (pw && pw.length < 12) throw new HttpError(400, '비밀번호는 12자 이상이어야 해요.')
     if (!has && !pw) throw new HttpError(400, '새 계정은 비밀번호(12자 이상)를 정해 주세요.')
-    if (has && pw) run('UPDATE admin_accounts SET role = ?, pw_hash = ? WHERE id = ?', role, hashPw(pw), id)
+    if (has && pw) run('UPDATE admin_accounts SET role = ?, pw_hash = ?, pw_changed_at = ? WHERE id = ?', role, hashPw(pw), now(), id)
     else if (has) run('UPDATE admin_accounts SET role = ? WHERE id = ?', role, id)
-    else run('INSERT INTO admin_accounts (id, pw_hash, role, created_at) VALUES (?, ?, ?, ?)', id, hashPw(pw), role, now())
+    else run('INSERT INTO admin_accounts (id, pw_hash, role, created_at, pw_changed_at) VALUES (?, ?, ?, ?, ?)', id, hashPw(pw), role, now(), now())
     // 권한 · 비밀번호를 바꾸면 그 계정의 로그인은 끊는다
     if (has) run("DELETE FROM admin_sessions WHERE who = ? AND role <> 'owner'", id)
     return { id, role }
@@ -1823,6 +1968,7 @@ export function createApp(db: Db, opts: AppOptions) {
     admin(c)
     // 1.3.0: 외부 폴더(dir2)만 바꿀 수도 있다 — 서버 안 절대 경로, 비우면 끔
     if (c.body.dir2 !== undefined) {
+      owner(c) // 1.3.2 점검: 서버 안 아무 경로에 DB 사본을 두는 일은 처음 관리자만
       const dir2 = str(c.body.dir2, 300).trim()
       if (dir2 && !isAbsolute(dir2)) throw new HttpError(400, '서버 안 절대 경로로 적어 주세요. 예) /mnt/usb/geuryeobom')
       if (dir2) { try { mkdirSync(dir2, { recursive: true }) } catch { throw new HttpError(400, '그 폴더를 만들거나 열 수 없어요. 경로와 권한을 확인해 주세요.') } }
@@ -1912,7 +2058,7 @@ export function createApp(db: Db, opts: AppOptions) {
     labs('org')
     admin(c)
     const token = randomBytes(18).toString('base64url')
-    if (!run('UPDATE orgs SET invite = ? WHERE id = ?', token, c.params.id).changes) throw new HttpError(404, '동아리를 찾을 수 없어요.')
+    if (!run('UPDATE orgs SET invite = ?, invite_until = ? WHERE id = ?', token, new Date(Date.now() + 7 * 24 * HOUR).toISOString(), c.params.id).changes) throw new HttpError(404, '동아리를 찾을 수 없어요.')
     return { invite: token }
   })
   on('DELETE', '/admin/orgs/:id/invite', (c) => {
@@ -2055,7 +2201,9 @@ export function createApp(db: Db, opts: AppOptions) {
   })
   on('DELETE', '/admin/users/:id', (c) => {
     admin(c)
+    const moved = handOverGroups(c.params.id) // 모임장이던 모임은 다른 사람에게 넘기고 지운다
     if (run('DELETE FROM users WHERE id = ?', c.params.id).changes) logPurge('관리자가 지움', 1)
+    if (moved) logPurge('모임장 넘김(계정 지움)', moved)
     run('DELETE FROM admin_sessions WHERE user_id = ?', c.params.id)
   })
   on('DELETE', '/admin/posts/:id', (c) => {
@@ -2135,6 +2283,19 @@ export function createApp(db: Db, opts: AppOptions) {
   })
 
   // 관리자 접속 기록 · IP 별칭
+  // 1.3.2 점검: 지금 열린 관리자 확인(세션) 목록 · 이 기기 말고 모두 끊기
+  on('GET', '/admin/sessions', (c) => {
+    admin(c)
+    const me = sha(cookieOf(c.req, ADMIN_COOKIE) ?? '')
+    return all<{ token_hash: string; who: string; role: string; user_id: string; created_at: string; expires_at: string }>('SELECT token_hash, who, role, user_id, created_at, expires_at FROM admin_sessions WHERE expires_at > ? ORDER BY created_at DESC', now())
+      .map((s) => ({ who: s.who, role: s.role, user: s.user_id ? one<{ nickname: string }>('SELECT nickname FROM users WHERE id = ?', s.user_id)?.nickname ?? '' : '', createdAt: s.created_at, expiresAt: s.expires_at, current: s.token_hash === me }))
+  })
+  on('POST', '/admin/sessions/others', (c) => {
+    admin(c)
+    const me = sha(cookieOf(c.req, ADMIN_COOKIE) ?? '')
+    const n = run('DELETE FROM admin_sessions WHERE token_hash <> ?', me)
+    return { ok: true, n: Number((n as { changes?: number | bigint })?.changes ?? 0) }
+  })
   on('GET', '/admin/logins', (c) => {
     admin(c)
     return all(
@@ -2312,9 +2473,19 @@ export function createApp(db: Db, opts: AppOptions) {
   })
   on('PUT', '/admin/settings', (c) => {
     admin(c)
+    const who = admin(c).who
+    const before = site()
     const s = sanitizeSite(c.body)
     run("INSERT INTO meta (key, value) VALUES ('site', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(s))
+    // 1.3.2: 무엇이 바뀌었는지만 남긴다 (값은 화면에 그대로 보이는 설정이라 그대로 적는다)
+    const diff: Record<string, [unknown, unknown]> = {}
+    for (const k of ['publicUrl', 'operator', 'developer', 'footer', 'policyDate', 'termsUrl', 'privacyUrl'] as const) if (JSON.stringify((before as any)[k] ?? null) !== JSON.stringify((s as any)[k] ?? null)) diff[k] = [(before as any)[k] ?? null, (s as any)[k] ?? null]
+    if (Object.keys(diff).length) run('INSERT INTO settings_log (at, who, diff) VALUES (?, ?, ?)', now(), who, JSON.stringify(diff))
     return s
+  })
+  on('GET', '/admin/settings/log', (c) => {
+    admin(c)
+    return all<{ at: string; who: string; diff: string }>('SELECT at, who, diff FROM settings_log ORDER BY id DESC LIMIT 20').map((r) => ({ ...r, diff: JSON.parse(r.diff) }))
   })
   on('GET', '/admin/notice', (c) => {
     admin(c)
@@ -2345,7 +2516,7 @@ export function createApp(db: Db, opts: AppOptions) {
 
   /* ───── 실험 7차 ───── */
 
-  // 실험 기능 스위치 — 정식 서버에서 아직 정식이 아닌 묶음(보호자 동의)을 켠다. OFFICIAL 묶음은 저장값과 상관없이 켜짐
+  // 실험 기능 스위치 — 정식 서버에서 아직 정식이 아닌 묶음(로그인 하나로 · 사이트 지도 보드)을 켠다. OFFICIAL 묶음은 저장값과 상관없이 켜짐
   on('GET', '/admin/flags', (c) => {
     admin(c)
     return { dev: !!opts.devServer, flags: flagsOn() }
@@ -2400,11 +2571,13 @@ export function createApp(db: Db, opts: AppOptions) {
     labs('me')
     const u = me(c)
     contactLimit.check(c.ip)
+    contactUserLimit.check(c.user?.id ?? c.ip)
     const kind = INQUIRY_KINDS.includes(c.body.kind) ? (c.body.kind as string) : ''
     const message = cleanText(c.body.message, 1000)
     if (!kind) throw new HttpError(400, '무엇에 대한 문의인지 골라 주세요.')
     if (message.length < 5) throw new HttpError(400, '문의 내용을 조금 더 적어 주세요.')
     contactLimit.hit(c.ip)
+    contactUserLimit.hit(c.user?.id ?? c.ip)
     run('INSERT INTO inquiries (id, user_id, nickname, kind, message, created_at) VALUES (?, ?, ?, ?, ?, ?)', newId(), u.id, u.nickname, kind, message, now())
   })
   // 내 문의와 운영자의 답
@@ -2448,9 +2621,7 @@ export function createApp(db: Db, opts: AppOptions) {
   })
 
   // 실험: 설정 진단 — 운영에 꼭 맞춰 둘 것들을 점검표로
-  on('GET', '/admin/diagnose', (c) => {
-    labs('ops')
-    admin(c)
+  const diagnoseList = () => {
     const s = site()
     const files = listBackups(autoDir)
     const keep = keepNow()
@@ -2470,8 +2641,51 @@ export function createApp(db: Db, opts: AppOptions) {
       { name: '자동 백업', ok: keep > 0 && fresh, detail: keep <= 0 ? '꺼져 있어요 (남길 개수 0).' : files[0] ? `최근 ${keep}개 남김 (한 시간에 하나) · 마지막 ${files[0].name}${fresh ? '' : ' — 세 시간 넘게 새 백업이 없어요.'}` : '아직 자동 백업이 없어요 (켜진 지 1분 뒤 처음 남겨요). 폴더에 쓸 수 있는지 확인해 주세요.' },
       { name: '디스크 여유', ok: free < 0 || free > 1024 ** 3, detail: free < 0 ? '읽지 못했어요.' : `${(free / 1024 ** 3).toFixed(1)}GB 남았어요.${free > 1024 ** 3 ? '' : ' 1GB 아래예요.'}` },
       { name: '운영 기관 · 문의처', ok: !!s.operator?.name && !!s.operator?.contact, detail: s.operator?.name && s.operator.contact ? `${s.operator.name} · ${s.operator.contact}` : '약관 · 처리방침에 들어갈 운영 기관 · 문의처 이메일을 ‘사이트 설정’ 에서 정해 주세요.' },
+      { name: '마지막 자동 백업', ok: !one<{ value: string }>("SELECT value FROM meta WHERE key = 'last_backup_error'"), detail: one<{ value: string }>("SELECT value FROM meta WHERE key = 'last_backup_error'")?.value ? `실패했어요 — ${one<{ value: string }>("SELECT value FROM meta WHERE key = 'last_backup_error'")!.value}` : '마지막 손질 · 백업이 잘 끝났어요.' },
+      { name: '약관 · 처리방침 시행일', ok: !s.policyDate || s.policyDate === POLICY_DATE_ISO, detail: !s.policyDate ? `문서 기본값 ${POLICY_DATE_ISO} 를 써요.` : s.policyDate === POLICY_DATE_ISO ? `${s.policyDate} — 문서와 같아요.` : `‘사이트 설정’ 의 시행일은 ${s.policyDate}, 약관 문서는 ${POLICY_DATE_ISO} 예요. 둘을 맞춰 주세요.` },
       { name: '서버 종류', ok: true, detail: opts.devServer ? '개발 테스트 서버예요 (실험 기능 모두 켜짐 · DB 초기화 있음).' : '정식 서버예요.' },
     ]
+  }
+  on('GET', '/admin/diagnose', (c) => { labs('ops'); admin(c); return diagnoseList() })
+  // 1.3.2: 접속 · 오류 기록 보존 기간 (기본 90일, 30~365) — 한 시간마다 지난 것을 지운다
+  const logKeepDays = () => Math.min(365, Math.max(30, +(one<{ value: string }>("SELECT value FROM meta WHERE key = 'log_keep_days'")?.value ?? 90) || 90))
+  on('PUT', '/admin/log-keep', (c) => {
+    labs('ops'); admin(c)
+    const days = Math.min(365, Math.max(30, int(c.body.days) || 90))
+    run("INSERT INTO meta (key, value) VALUES ('log_keep_days', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", String(days))
+    return { days }
+  })
+  on('GET', '/admin/log-keep', (c) => { labs('ops'); admin(c); return { days: logKeepDays() } })
+  // 1.3.2: 하루 한 번 진단 결과를 백업 폴더에 diagnose-YYYY-MM-DD.json 으로 (30일 보관) + 오래된 기록 지우기
+  const dailyJobs = () => {
+    try {
+      const cut = new Date(Date.now() - logKeepDays() * 24 * HOUR).toISOString()
+      run('DELETE FROM admin_logins WHERE at < ?', cut); run('DELETE FROM error_log WHERE at < ?', cut)
+      if (!autoDir) return
+      mkdirSync(autoDir, { recursive: true })
+      const day = new Date(Date.now() + 9 * HOUR).toISOString().slice(0, 10)
+      const file = join(autoDir, `diagnose-${day}.json`)
+      if (!existsSync(file)) writeFileSync(file, JSON.stringify({ at: now(), node: process.version, checks: diagnoseList() }, null, 2))
+      readdirSync(autoDir).filter((f) => /^diagnose-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().reverse().slice(30).forEach((f) => rmSync(join(autoDir, f), { force: true }))
+    } catch (e) { console.error('[손질] 진단 파일 · 기록 정리 실패', e) }
+  }
+  setTimeout(dailyJobs, 90_000).unref(); setInterval(dailyJobs, HOUR).unref()
+  // 1.3.2: 백업 복원 리허설 — 가장 최근 자동 백업을 읽기 전용으로 열어 무결성과 표별 줄 수를 지금 DB 와 나란히 (지금 DB 는 건드리지 않는다)
+  on('POST', '/admin/restore-rehearsal', (c) => {
+    labs('ops'); admin(c)
+    const latest = listBackups(autoDir)[0]
+    if (!autoDir || !latest) throw new HttpError(400, '아직 자동 백업이 없어요.')
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite')
+    const bk = new DatabaseSync(join(autoDir, latest.name + '.db'), { readOnly: true })
+    try {
+      const integrity = (bk.prepare('PRAGMA integrity_check').get() as { integrity_check: string }).integrity_check
+      const tables = all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map((t) => {
+        let backup = -1
+        try { backup = (bk.prepare(`SELECT COUNT(*) AS n FROM "${t.name}"`).get() as { n: number }).n } catch { /* 백업에 아직 없는 표 */ }
+        return { name: t.name, live: one<{ n: number }>(`SELECT COUNT(*) AS n FROM "${t.name}"`)!.n, backup }
+      })
+      return { file: latest.name + '.db', at: latest.at, integrity, ok: integrity === 'ok', tables }
+    } finally { bk.close() }
   })
 
   // 실험: DB 점검 · 손질
@@ -2501,7 +2715,7 @@ export function createApp(db: Db, opts: AppOptions) {
   })
 
   // 실험: 새 버전 알림 — 깃허브 릴리스 (6시간마다 한 번만 묻는다)
-  let updateCache: { at: number; latest: { tag: string; name: string; url: string; publishedAt: string } | null } | null = null
+  let updateCache: { at: number; latest: { tag: string; name: string; url: string; publishedAt: string; body: string } | null } | null = null
   on('GET', '/admin/update', async (c) => {
     labs('ops')
     admin(c)
@@ -2509,7 +2723,7 @@ export function createApp(db: Db, opts: AppOptions) {
       try {
         const r = await fetch('https://api.github.com/repos/hatility/Gryeobom/releases/latest', { headers: { 'User-Agent': 'geuryeobom-server', Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(5000) })
         const j: any = r.ok ? await r.json() : null
-        updateCache = { at: Date.now(), latest: j ? { tag: str(j.tag_name, 40), name: str(j.name, 100), url: str(j.html_url, 300), publishedAt: str(j.published_at, 40) } : null }
+        updateCache = { at: Date.now(), latest: j ? { tag: str(j.tag_name, 40), name: str(j.name, 100), url: str(j.html_url, 300), publishedAt: str(j.published_at, 40), body: str(j.body, 4000).split('\n').filter((l: string) => l.trim()).slice(0, 8).join('\n') } : null }
       } catch {
         updateCache = { at: Date.now() - 5 * HOUR, latest: null } // 못 물으면 한 시간 뒤 다시
       }
@@ -2552,7 +2766,10 @@ export function createApp(db: Db, opts: AppOptions) {
       if (req.method !== 'GET' && !cspReport && (req.headers['x-requested-with'] !== 'geuryeobom' || !(rawBody ? type === 'application/octet-stream' : type.startsWith('application/json')))) {
         throw new HttpError(403, '허용되지 않은 요청이에요.')
       }
-      const ip = String(req.headers['x-real-ip'] ?? req.socket.remoteAddress ?? '')
+      // 1.3.2 점검: X-Real-IP 는 앞단 프록시(nginx · 같은 도커망 · 사설 IP)에서 온 요청일 때만 믿는다 — 밖에서 헤더를 꾸며 IP 제한 · 접속 기록을 속이지 못하게
+      const sock = String(req.socket.remoteAddress ?? '')
+      const fromProxy = /^(::1$|127\.|::ffff:127\.|10\.|::ffff:10\.|192\.168\.|::ffff:192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::ffff:172\.(1[6-9]|2\d|3[01])\.|fd)/.test(sock)
+      const ip = fromProxy && req.headers['x-real-ip'] ? String(req.headers['x-real-ip']) : sock
       const body = req.method === 'GET' || rawBody ? {} : await readJson(req)
       const result = await route[2]({ req, res, user: currentUser(req), params: (match as RegExpExecArray).groups ?? {}, body, ip })
       if (result !== RAW) send(200, result ?? { ok: true })

@@ -1,4 +1,4 @@
-import type { LifeEntry, LifeGraph } from './types.ts'
+import type { LifeEntry, LifeGraph, SegShape } from './types.ts'
 
 // 로그인하지 않았을 때의 저장소: 이 기기의 localStorage. 로그인하면 api.ts의 remoteRepo를 쓴다.
 const KEY = 'geuryeobom:graphs:v1'
@@ -19,6 +19,8 @@ export function loadAll(): LifeGraph[] {
     const arr = JSON.parse(localStorage.getItem(KEY) ?? '[]')
     return Array.isArray(arr) ? arr : []
   } catch {
+    // 1.3.2 점검: 깨진 원문을 따로 남겨 두고 빈 목록으로 (다음 저장이 통째로 덮어쓰지 않게)
+    try { const raw = localStorage.getItem(KEY); if (raw) localStorage.setItem(`${KEY}:broken-${new Date().toISOString().slice(0, 10)}`, raw) } catch { /* 보관도 못 하면 어쩔 수 없다 */ }
     return []
   }
 }
@@ -102,7 +104,9 @@ export const sortEntries = <T extends { timePoint: number }>(entries: T[]) =>
 
 /** 그래프에 찍을 점. 범위를 벗어난 순간은 가까운 끝에 놓는다. */
 export const graphPoints = (g: LifeGraph, pick: (e: LifeEntry) => boolean = (e) => e.showOnGraph) =>
-  g.entries.filter(pick).map((e) => ({ ...e, timePoint: Math.min(g.currentPoint, Math.max(g.startPoint, e.timePoint)) }))
+  g.entries.filter(pick).map((e) => ({ ...e, timePoint: Math.min(g.currentPoint, Math.max(g.startPoint, e.timePoint)), shapeFrom: segShapeOf(g, e) }))
+/** 1.3.2: 이 순간에서 다음 순간까지의 선 모양 — 그래프가 ‘구간마다’ 면 순간의 것, 아니면 그래프의 것 */
+export const segShapeOf = (g: Pick<LifeGraph, 'lineShape'>, e: Pick<LifeEntry, 'shapeFrom'>): SegShape => (g.lineShape === 'mixed' ? e.shapeFrom ?? 'curve' : g.lineShape ?? 'curve')
 
 export const graphTitle = (g: { title: string }) => g.title.trim() || '나의 작은 인생 이야기'
 

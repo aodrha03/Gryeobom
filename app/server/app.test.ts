@@ -193,6 +193,9 @@ describe('api', () => {
   it('정식 버전(DEV_SERVER 없음)에는 DB 초기화가 없다', async () => {
     expect(readConfig({}).devServer).toBe(false)
     expect(readConfig({ DEV_SERVER: 'true' }).devServer).toBe(true)
+    // 1.4.0: 약관을 밖에 둘 때의 주소는 http(s) 만 받고, 아니면 비운다
+    expect(readConfig({ TERMS_URL: 'https://example.org/terms' }).termsUrl).toBe('https://example.org/terms')
+    expect(readConfig({ PRIVACY_URL: 'javascript:alert(1)' }).privacyUrl).toBe('')
     const prod = createServer(createApp(openDb(':memory:'), { secureCookie: false, admin: { id: 'admin', password: 'admin-password-1234' } }))
     await new Promise<void>((ok) => prod.listen(0, ok))
     const url = `http://127.0.0.1:${(prod.address() as AddressInfo).port}/api`
@@ -401,6 +404,13 @@ describe('api', () => {
     expect((await adm('PUT', '/admin/settings', { ...site, policyDate: '2026-02-30' })).status).toBe(400)
     expect((await adm('PUT', '/admin/settings', { ...site, policyDate: '내일' })).status).toBe(400)
     expect((await adm('PUT', '/admin/settings', { ...site, policyDate: '' })).status).toBe(200)
+    // .env 의 TERMS_URL · PRIVACY_URL 은 저장한 설정이 없을 때의 기본값 (아래에서 저장하면 저장한 값이 이긴다)
+    // 약관을 밖에 둘 때의 주소: http(s) 만, 비우면 빈 값 (화면이 예시본 안내를 보여 준다)
+    expect((await adm('PUT', '/admin/settings', { ...site, termsUrl: 'https://example.org/terms', privacyUrl: 'javascript:alert(1)' })).status).toBe(400)
+    expect((await adm('PUT', '/admin/settings', { ...site, termsUrl: 'https://example.org/terms', privacyUrl: 'https://example.org/privacy' })).status).toBe(200)
+    expect((await client()('GET', '/config')).data.termsUrl).toBe('https://example.org/terms')
+    expect((await adm('PUT', '/admin/settings', { ...site, termsUrl: '', privacyUrl: '' })).status).toBe(200)
+    expect((await client()('GET', '/config')).data.termsUrl).toBeFalsy()
     expect((await client()('PUT', '/admin/settings', site)).status).toBe(401)
     expect((await adm('GET', '/admin/settings')).data.saved).toBe(true)
     await adm('DELETE', '/admin/settings')
@@ -1228,6 +1238,104 @@ describe('1.0 신고 기록 지우기 · 내린 글 다시 나누기', () => {
     } finally {
       prod.close()
     }
+  })
+
+  it('1.3.2 편의: 로그인 유지 기간 · 보기 설정 · 활동 미루기 · 소감 · 동아리 메모 · 로고 · 초대 만료 · 설정 이력 · 오류 묶기', async () => {
+    const lead = await signup('편의모임장')
+    const kid = await signup('편의회원')
+    // 보기 설정은 계정에도
+    expect((await kid('PUT', '/me/view', { theme: 'dark', text: 'lg', quiet: false, nope: 1 })).data.view).toEqual({ theme: 'dark', text: 'lg', quiet: false })
+    expect((await kid('GET', '/me')).data.view).toMatchObject({ theme: 'dark' })
+    // 모임 · 활동 미루기 · 복제
+    const gid = (await lead('POST', '/groups', { name: '편의 모임', intro: '' })).data.id
+    const code = (await lead('GET', `/groups/${gid}`)).data.code
+    await kid('POST', '/groups/join', { code })
+    const nextWeek = new Date(Date.now() + 9 * 3600_000 + 7 * 864e5).toISOString().slice(0, 10)
+    expect((await lead('PUT', `/groups/${gid}/task`, { task: 'week', from: nextWeek })).data).toEqual({ task: 'week', taskFrom: nextWeek })
+    expect((await kid('GET', `/groups/${gid}`)).data.task).toBe('')
+    expect((await lead('GET', `/groups/${gid}`)).data).toMatchObject({ task: 'week', taskFrom: nextWeek })
+    const copy = (await lead('POST', `/groups/${gid}/copy`, { name: '편의 모임 2' })).data
+    expect((await lead('GET', `/groups/${copy.id}`)).data.task).toBe('week')
+    // 출석 QR: set=true 는 남기기만
+    const today = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10)
+    const ev = (await lead('POST', `/groups/${gid}/events`, { day: today, title: '편의 활동' })).data
+    expect((await kid('POST', `/groups/${gid}/events/${ev.id}/attend`, { set: true })).data.mine).toBe(true)
+    expect((await kid('POST', `/groups/${gid}/events/${ev.id}/attend`, { set: true })).data.mine).toBe(true)
+    // 리포트 기간 · 마지막 글
+    const rep = (await lead('GET', `/groups/${gid}/report?from=${today}&to=${today}`)).data
+    expect(rep.period).toMatchObject({ joined: 2, events: 1, attended: 1 })
+    expect(rep.lastPostAt).toBeNull()
+    // 소감: 끝낸 뒤에만
+    expect((await kid('PUT', `/groups/${gid}/note`, { text: '좋았어요' })).status).toBe(400)
+    await lead('PUT', `/groups/${gid}/closed`, { closed: true })
+    expect((await kid('PUT', `/groups/${gid}/note`, { text: '좋았어요' })).data.text).toBe('좋았어요')
+    expect((await lead('GET', `/groups/${gid}`)).data.notes).toMatchObject([{ nickname: '편의회원', text: '좋았어요' }])
+    expect((await kid('GET', `/groups/${gid}`)).data.notes).toBeUndefined()
+    // 동아리: 로고 · 메모 · 연결 기록 · 활동 한 번에 · 초대 만료
+    const org = (await lead('POST', '/orgs', { name: '편의 수련관', agree: true })).data
+    await lead('POST', `/orgs/${org.id}/groups`, { groupId: copy.id })
+    expect((await lead('PUT', `/orgs/${org.id}`, { name: '편의 수련관', logo: '🏫' })).data.logo).toBe('🏫')
+    expect((await lead('PUT', `/orgs/${org.id}/groups/${copy.id}/note`, { text: '김 선생님 010-…' })).data.text).toBe('김 선생님 010-…')
+    expect((await lead('PUT', `/orgs/${org.id}/task`, { task: 'today' })).data.groups).toBe(1)
+    const mine = (await lead('GET', '/orgs')).data.find((o: { id: string }) => o.id === org.id)
+    expect(mine.logo).toBe('🏫')
+    expect(mine.groups[0]).toMatchObject({ note: '김 선생님 010-…', linkedHow: 'manager' })
+    expect((await lead('GET', `/groups/${copy.id}`)).data.task).toBe('today')
+    const inv = (await lead('POST', `/orgs/${org.id}/invite`)).data
+    expect(inv.inviteUntil > new Date().toISOString()).toBe(true)
+    // 관리자: 설정 이력 · 오류 묶기 · 기록 보존 · 점검 예약
+    const adm = client()
+    expect((await adm('POST', '/admin/login', { password: 'admin-password-1234' })).status).toBe(200)
+    await adm('PUT', '/admin/settings', { publicUrl: 'https://example.org', operator: { name: '편의 기관', contact: 'a@b.cd' }, developer: null, footer: '', policyDate: '' })
+    const log = (await adm('GET', '/admin/settings/log')).data
+    expect(log[0].diff.operator[1]).toMatchObject({ name: '편의 기관' })
+    expect(Array.isArray((await adm('GET', '/admin/errors?group=1')).data)).toBe(true)
+    expect((await adm('PUT', '/admin/log-keep', { days: 10 })).data.days).toBe(30)
+    const soon = new Date(Date.now() + 30 * 60_000).toISOString()
+    expect((await adm('PUT', '/admin/maintenance', { on: false, message: '옮겨요', from: soon })).data.from).toBe(soon)
+    expect((await client()('GET', '/config')).data.maintenanceSoon).toMatchObject({ message: '옮겨요' })
+    await adm('PUT', '/admin/maintenance', { on: false, message: '' })
+  })
+
+  it('1.3.2 점검: 모임장 계정을 지워도 모임이 통째로 사라지지 않는다', async () => {
+    const lead = await signup('넘김모임장'), kid = await signup('넘김회원'), co = await signup('넘김공동')
+    const gid = (await lead('POST', '/groups', { name: '넘김 모임', intro: '' })).data.id
+    const code = (await lead('GET', `/groups/${gid}`)).data.code
+    await kid('POST', '/groups/join', { code }); await co('POST', '/groups/join', { code })
+    // 스스로 탈퇴: 모임장이면 막는다
+    expect((await lead('POST', '/me/delete', { name: '넘김모임장', birth: BIRTH })).status).toBe(400)
+    // 관리자가 지우면: 공동 모임장이 있으면 그 사람, 없으면 먼저 들어온 사람에게 넘어간다
+    const adm = client(); await adm('POST', '/admin/login', { password: 'admin-password-1234' })
+    const leadId = (await lead('GET', '/me')).data.user.id
+    await adm('DELETE', `/admin/users/${leadId}`)
+    const g = (await kid('GET', `/groups/${gid}`)).data
+    expect(g.members.length).toBe(2) // 모임은 그대로
+    expect(g.isOwner || (await co('GET', `/groups/${gid}`)).data.isOwner).toBe(true) // 남은 사람 중 한 명이 모임장
+  })
+
+  it('1.3.2: 소식 예약 · 이번 주 활동 · 모임의 마음 단어', async () => {
+    const lead = await signup('예약모임장')
+    const kid = await signup('예약회원')
+    const gid = (await lead('POST', '/groups', { name: '예약 모임', intro: '' })).data.id
+    const code = (await lead('GET', `/groups/${gid}`)).data.code
+    await kid('POST', '/groups/join', { code })
+    // 내일부터 보이는 소식: 회원에겐 안 보이고, 모임장에겐 예약 표시와 함께
+    const tomorrow = new Date(Date.now() + 9 * 3600_000 + 864e5).toISOString().slice(0, 10)
+    expect((await lead('PUT', `/groups/${gid}/news`, { news: '다음 주에 만나요', from: tomorrow })).data.newsFrom).toBe(tomorrow)
+    expect((await kid('GET', `/groups/${gid}`)).data.news).toBe('')
+    expect((await kid('GET', '/groups')).data.find((g: { id: string }) => g.id === gid).news).toBe('')
+    expect((await lead('GET', `/groups/${gid}`)).data).toMatchObject({ news: '다음 주에 만나요', newsFrom: tomorrow })
+    // 지난 날짜 · 빈 날짜는 바로
+    expect((await lead('PUT', `/groups/${gid}/news`, { news: '바로 보여요', from: '2020-01-01' })).data.newsFrom).toBe('')
+    expect((await kid('GET', `/groups/${gid}`)).data.news).toBe('바로 보여요')
+    // 이번 주 활동
+    expect((await lead('PUT', `/groups/${gid}/task`, { task: 'week' })).data.task).toBe('week')
+    expect((await kid('GET', '/groups')).data.find((g: { id: string }) => g.id === gid).task).toBe('week')
+    expect((await kid('PUT', `/groups/${gid}/task`, { task: 'today' })).status).toBe(403)
+    expect((await lead('PUT', `/groups/${gid}/task`, { task: 'DROP TABLE' })).data.task).toBe('')
+    // 모임의 마음 단어 (12개 · 12자)
+    const words = (await lead('PUT', `/groups/${gid}/prompts`, { prompts: { words: ['뭉클함', ' 후련함 ', '', '아주아주아주아주긴단어열세글자'] } })).data.prompts.words
+    expect(words).toEqual(['뭉클함', '후련함', '아주아주아주아주긴단어열'])
   })
 
   it('손질 8: 기관 직접 등록 · 연결 코드로 모임 잇기 · 담당자만 · 문의 답', async () => {

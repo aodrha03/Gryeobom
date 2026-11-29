@@ -37,6 +37,7 @@ docker compose up -d --build
 | `COOKIE_SECURE` | 로그인 쿠키를 HTTPS 에서만. HTTPS 없이 시험할 때만 `false` | `true` |
 | `AUTH_SECRET` | 로그인 키 비밀값 (`openssl rand -hex 32`). **한 번 정하면 바꾸지 마세요** | 처음 실행 때 자동 생성 |
 | `SERVICE_OPERATOR` · `PRIVACY_CONTACT` | 이용약관 · 개인정보 처리방침에 들어갈 운영 기관 · 개인정보 담당자 연락처. **정식 운영 전 꼭 채우기** | 비우면 ‘정식 운영 전 정해질 예정’ |
+| `TERMS_URL` · `PRIVACY_URL` | 이용약관 · 개인정보 처리방침을 다른 곳(운영하는 곳 홈페이지)에 뒀을 때의 주소. 넣으면 `/terms` · `/privacy` 가 그리로 넘어가요 (관리자 ‘사이트 설정’ 에서도 넣을 수 있어요). **앱 안의 문서는 예시본이라, 직접 운영하면 자기 문서를 마련해 넣어 주세요** | 비우면 예시본 안내와 함께 앱 안의 문서 |
 | `DEV_NAME` · `DEV_ORG` · `DEV_CONTACT` · `DEV_URL` | 사이트 아래 ‘만든 사람’ 탭에 보일 정보. 연락처는 이메일 또는 https 주소 | 비우면 ‘그려봄 만든 사람들’ |
 
 ## 구성

@@ -6,10 +6,12 @@ export interface Me { id: string; nickname: string }
 export interface ReceivedCheer { kind: string; groupName: string; title: string; createdAt: string }
 export type GroupRole = 'owner' | 'co' | 'helper' | 'member'
 export interface GroupEvent { id: string; day: string; title: string; /** 참여 인원 · 내가 참여했는지 (실험) */ count?: number; mine?: boolean }
-export interface GroupSummary { closedAt?: string; id: string; name: string; role: GroupRole; memberCount: number; topic: string; topicAt: string; news?: string; newsAt?: string; nextEvent?: GroupEvent | null }
+export interface GroupSummary { closedAt?: string; id: string; name: string; role: GroupRole; memberCount: number; topic: string; topicAt: string; news?: string; newsAt?: string; /** 1.3.2: 예약한 소식이 보이기 시작할 날 (모임장 · 도우미에게만) */ newsFrom?: string; /** 1.3.2: 이번 주 활동 (선 하나 활동 key) · 미룬 날 */ task?: string; taskFrom?: string; nextEvent?: GroupEvent | null }
 /** 모임 리포트: 누가 그렸는지 없이 모임 전체의 흐름. 나눈 사람이 3명이 안 되면 scores · labels 는 null */
 export interface GroupReport {
   members: number; sharers: number; posts: number; newPosts: number; drawing: number; done: number; cheers: number; moments: number
+  /** 1.3.2: 마지막으로 나눈 글의 때 (없으면 null) — 조용한 모임 표시 */
+  lastPostAt?: string | null
   enough: boolean; scores: number[] | null; labels: { label: string; n: number }[] | null
 }
 /** 오늘의 질문에 남긴 한 줄 (날짜마다 하나) */
@@ -39,6 +41,10 @@ export interface GroupDetail {
   id: string; name: string; intro: string; topic: string; topicAt: string
   /** 모임 소식 · 다가오는 일정 (실험) */
   news?: string; newsAt?: string; events?: GroupEvent[]
+  /** 1.3.2: 예약한 소식이 보이기 시작할 날 · 이번 주 활동 · 미룬 날 */
+  newsFrom?: string; task?: string; taskFrom?: string
+  /** 1.3.2: 끝낸 모임의 한 줄 소감 — 모임장은 모두, 회원은 내 것 */
+  notes?: { nickname: string; text: string; at: string }[]; myNote?: string
   /** 1.3.0: 이 모임에서 끈 것 ('news' 모임 소식 · 'topic' 함께 그릴 주제 · 'events' 다가오는 활동) */
   hidden?: GroupHideable[]
   /** 끝난 모임 (실험 · 보기만) */
@@ -89,9 +95,12 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 
 export const api = {
   me: () => req<{ user: Me | null }>('GET', '/me').then((r) => r.user).catch(() => null),
-  signup: (b: { name: string; birth: string; nickname: string; remember: boolean; agree: boolean; age14: boolean }) =>
+  /** 1.3.2: 로그인 사용자 + 계정에 저장한 보기 설정 */
+  meFull: () => req<{ user: Me | null; view: Partial<Record<'theme' | 'text' | 'quiet' | 'easy' | 'paper', unknown>> | null }>('GET', '/me').catch((e) => ({ user: null, view: null, down: !(e instanceof ApiError && e.status === 401) })), // down: 서버에 닿지 못함 (로그아웃이 아님)
+  saveView: (v: Record<string, unknown>) => req<{ view: Record<string, unknown> }>('PUT', '/me/view', v),
+  signup: (b: { name: string; birth: string; nickname: string; remember: boolean; /** 1.3.2: 로그인 유지 7 · 30일 */ keep?: number; agree: boolean; age14: boolean }) =>
     req<{ user: Me }>('POST', '/auth/signup', b).then((r) => r.user),
-  login: (b: { name: string; birth: string; remember: boolean }) =>
+  login: (b: { name: string; birth: string; remember: boolean; keep?: number }) =>
     req<{ user: Me }>('POST', '/auth/login', b).then((r) => r.user),
   logout: () => req('POST', '/auth/logout'),
   deleteMe: (name: string, birth: string) => req('POST', '/me/delete', { name, birth }),
@@ -106,7 +115,9 @@ export const api = {
   leaveGroup: (id: string) => req('POST', `/groups/${id}/leave`),
   setMemberRole: (groupId: string, userId: string, role: 'co' | 'helper' | 'member') => req('PUT', `/groups/${groupId}/members/${userId}`, { role }),
   transferGroup: (groupId: string, userId: string) => req('POST', `/groups/${groupId}/transfer`, { userId }),
-  groupReport: (id: string) => req<GroupReport>('GET', `/groups/${id}/report`),
+  groupReport: (id: string, from = '', to = '') => req<GroupReport & { period?: OrgPeriod | null }>('GET', `/groups/${id}/report${from && to ? `?from=${from}&to=${to}` : ''}`),
+  /** 1.3.2: 끝낸 모임의 한 줄 소감 (비우면 지움) */
+  groupNote: (id: string, text: string) => req<{ text: string }>('PUT', `/groups/${id}/note`, { text }),
   /** 모임 일정 */
   addEvent: (groupId: string, day: string, title: string) => req<GroupEvent>('POST', `/groups/${groupId}/events`, { day, title }),
   removeEvent: (groupId: string, id: string) => req('DELETE', `/groups/${groupId}/events/${id}`),
@@ -114,15 +125,21 @@ export const api = {
   /** 동아리 */
   myOrgs: (from?: string, to?: string) => req<MyOrg[]>('GET', from && to ? `/orgs?from=${from}&to=${to}` : '/orgs'),
   /** 출석 · 모임 복제 · 휴면 계정 · 오류 기록 */
-  attend: (groupId: string, eventId: string) => req<{ mine: boolean; count: number }>('POST', `/groups/${groupId}/events/${eventId}/attend`),
+  attend: (groupId: string, eventId: string, set = false) => req<{ mine: boolean; count: number }>('POST', `/groups/${groupId}/events/${eventId}/attend`, { set }),
   setGroupQuestionSet: (groupId: string, set: string) => req<{ questionSet: string }>('PUT', `/groups/${groupId}/question-set`, { set }),
   graphVersions: (id: string) => req<{ id: number; at: string; title: string; moments: number; done: boolean }[]>('GET', `/graphs/${id}/versions`),
   graphVersion: (id: string, vid: number) => req<{ at: string; graph: LifeGraph }>('GET', `/graphs/${id}/versions/${vid}`).then((r) => ({ ...r, graph: normalizeGraph(r.graph) })),
   /** 지난 모습으로 되돌리기: 지금 모습을 먼저 남기고 저장 */
   restoreGraph: (g: LifeGraph) => req('PUT', `/graphs/${g.id}`, { graph: g, snapshot: true }),
-  adminMaintenance: () => req<{ on: boolean; message: string; at: string }>('GET', '/admin/maintenance'),
-  adminSetMaintenance: (on: boolean, message: string) => req<{ on: boolean; message: string; at: string }>('PUT', '/admin/maintenance', { on, message }),
-  adminAccounts: () => req<{ id: string; role: string; createdAt: string; lastLogin: string | null; /** 1.3.0 로그인 하나로: 묶인 그려봄 계정 */ userId?: string; userNick?: string | null }[]>('GET', '/admin/accounts'),
+  adminMaintenance: () => req<{ on: boolean; message: string; at: string; from?: string }>('GET', '/admin/maintenance'),
+  adminSetMaintenance: (on: boolean, message: string, from = '') => req<{ on: boolean; message: string; at: string; from?: string }>('PUT', '/admin/maintenance', { on, message, from }),
+  /** 1.3.2: 오류를 같은 메시지끼리 묶어 횟수 순 */
+  adminErrorsGrouped: () => req<{ message: string; n: number; last: string; first: string; path: string }[]>('GET', '/admin/errors?group=1'),
+  adminSettingsLog: () => req<{ at: string; who: string; diff: Record<string, [unknown, unknown]> }[]>('GET', '/admin/settings/log'),
+  adminLogKeep: () => req<{ days: number }>('GET', '/admin/log-keep'),
+  adminSetLogKeep: (days: number) => req<{ days: number }>('PUT', '/admin/log-keep', { days }),
+  adminRehearsal: () => req<{ file: string; at: string; integrity: string; ok: boolean; tables: { name: string; live: number; backup: number }[] }>('POST', '/admin/restore-rehearsal'),
+  adminAccounts: () => req<{ id: string; role: string; createdAt: string; lastLogin: string | null; /** 1.3.2: 비밀번호를 마지막으로 바꾼 날 */ pwChangedAt?: string; /** 1.3.0 로그인 하나로: 묶인 그려봄 계정 */ userId?: string; userNick?: string | null }[]>('GET', '/admin/accounts'),
   adminSaveAccount: (id: string, role: string, password: string) => req('PUT', `/admin/accounts/${id}`, { role, password }),
   /** 1.3.0: 묶인 그려봄 계정 풀기 (다음에 처음 확인하는 계정에 다시 묶임) */
   adminUnlinkAccount: (id: string) => req('PUT', `/admin/accounts/${id}`, { unlink: true }),
@@ -141,22 +158,25 @@ export const api = {
   adminDbCheck: () => req<{ integrity: string; fkProblems: number; freePages: number; expiredSessions: number; tables: { name: string; rows: number }[] }>('GET', '/admin/db-check'),
   adminDbTidy: () => req('POST', '/admin/db-tidy'),
   adminHours: () => req<{ dow: number; hour: number; n: number }[]>('GET', '/admin/hours'),
-  adminUpdate: () => req<{ latest: { tag: string; name: string; url: string; publishedAt: string } | null }>('GET', '/admin/update'),
+  adminUpdate: () => req<{ latest: { tag: string; name: string; url: string; publishedAt: string; /** 1.3.2: 릴리스 글 첫 몇 줄 */ body?: string } | null }>('GET', '/admin/update'),
   adminPurges: () => req<{ at: string; kind: string; count: number }[]>('GET', '/admin/purges'),
   setGroupClosed: (groupId: string, closed: boolean) => req<{ closedAt: string }>('PUT', `/groups/${groupId}/closed`, { closed }),
   myOrgsLite: () => req<{ id: string; name: string; groupIds: string[] }[]>('GET', '/orgs?lite=1'),
   createOrg: (name: string, agree: boolean) => req<{ id: string; code: string }>('POST', '/orgs', { name, agree }),
-  renameOrg: (id: string, name: string) => req('PUT', `/orgs/${id}`, { name }),
+  renameOrg: (id: string, name: string, logo?: string) => req<{ name: string; logo: string }>('PUT', `/orgs/${id}`, logo === undefined ? { name } : { name, logo }),
+  /** 1.3.2: 모임장 연락 메모(담당자만) · 맡은 모임 모두에 이번 주 활동 */
+  orgGroupNote: (orgId: string, groupId: string, text: string) => req<{ text: string }>('PUT', `/orgs/${orgId}/groups/${groupId}/note`, { text }),
+  orgTask: (orgId: string, task: string) => req<{ task: string; groups: number }>('PUT', `/orgs/${orgId}/task`, { task }),
   deleteOrg: (id: string) => req('DELETE', `/orgs/${id}`),
   newOrgCode: (id: string) => req<{ code: string }>('POST', `/orgs/${id}/code`),
-  orgMakeInvite: (id: string) => req<{ invite: string }>('POST', `/orgs/${id}/invite`),
+  orgMakeInvite: (id: string) => req<{ invite: string; inviteUntil: string }>('POST', `/orgs/${id}/invite`),
   orgInviteOff: (id: string) => req('DELETE', `/orgs/${id}/invite`),
   leaveOrg: (id: string) => req('POST', `/orgs/${id}/leave`),
   orgAddGroup: (id: string, groupId: string) => req('POST', `/orgs/${id}/groups`, { groupId }),
   orgRemoveGroup: (id: string, groupId: string) => req('DELETE', `/orgs/${id}/groups/${groupId}`),
   linkGroupOrg: (groupId: string, code: string) => req<{ id: string; name: string }>('POST', `/groups/${groupId}/org`, { code }),
   unlinkGroupOrg: (groupId: string) => req('DELETE', `/groups/${groupId}/org`),
-  orgNews: (orgId: string, news: string) => req<{ news: string; newsAt: string; groups: number; skipped: number }>('PUT', `/orgs/${orgId}/news`, { news }),
+  orgNews: (orgId: string, news: string, from = '') => req<{ news: string; newsAt: string; newsFrom: string; groups: number; skipped: number }>('PUT', `/orgs/${orgId}/news`, { news, from }),
   orgInvite: (token: string) => req<{ name: string; groups: number; already: boolean }>('GET', `/org-invite/${token}`),
   acceptOrgInvite: (token: string) => req<{ id: string; name: string }>('POST', `/org-invite/${token}`),
   myTerms: () => req<{ need: boolean; summary?: string; at?: string }>('GET', '/me/terms'),
@@ -187,7 +207,9 @@ export const api = {
   cheersOfYear: (year: number) => req<{ year: number; received: number }>('GET', `/me/cheers/${year}`),
   /** 모임 소식 */
   setHidden: (id: string, hidden: GroupHideable[]) => req<{ hidden: GroupHideable[] }>('PUT', `/groups/${id}/hidden`, { hidden }),
-  setNews: (id: string, news: string) => req<{ news: string; newsAt: string }>('PUT', `/groups/${id}/news`, { news }),
+  setNews: (id: string, news: string, from = '') => req<{ news: string; newsAt: string; newsFrom: string }>('PUT', `/groups/${id}/news`, { news, from }),
+  /** 1.3.2: 이번 주 활동 (선 하나 활동 key · 비우면 내림) */
+  setTask: (id: string, task: string, from = '') => req<{ task: string; taskFrom: string }>('PUT', `/groups/${id}/task`, { task, from }),
   setTopic: (id: string, topic: string) => req<{ topic: string; topicAt: string }>('PUT', `/groups/${id}/topic`, { topic }),
   report: (postId: string, reason: ReportReason, detail: string) => req('POST', `/posts/${postId}/report`, { reason, detail }),
   answers: () => req<Answer[]>('GET', '/me/answers'),
@@ -196,7 +218,7 @@ export const api = {
   setPrompts: (id: string, prompts: GroupPrompts) => req<{ prompts: GroupPrompts | null }>('PUT', `/groups/${id}/prompts`, { prompts }),
   invite: (code: string) => req<Invite>('GET', `/invite/${encodeURIComponent(code)}`),
   /** 초대 링크로 들어가기. 로그인하지 않았으면 이름 · 생일(처음이면 별명 · 동의까지)을 함께 보낸다 */
-  joinByInvite: (code: string, b: { name?: string; birth?: string; nickname?: string; agree?: boolean; age14?: boolean; remember?: boolean } = {}) =>
+  joinByInvite: (code: string, b: { name?: string; birth?: string; nickname?: string; agree?: boolean; age14?: boolean; remember?: boolean; keep?: number } = {}) =>
     req<InviteResult>('POST', `/invite/${encodeURIComponent(code)}`, b),
   /** 모임에 나누기. 무엇을 나눌지만 보내면 서버가 그래프에서 만들고, 그래프를 고치면 다시 만든다 */
   post: (groupId: string, graphId: string, options: PostOptions) =>
@@ -239,6 +261,8 @@ export const api = {
   adminLinks: () => req<AdminLink[]>('GET', '/admin/links'),
   adminDeleteLink: (code: string) => req('DELETE', `/admin/links/${code}`),
   adminLogins: () => req<AdminLogin[]>('GET', '/admin/logins'),
+  adminSessions: () => req<AdminSession[]>('GET', '/admin/sessions'),
+  adminDropOtherSessions: () => req<{ ok: true; n: number }>('POST', '/admin/sessions/others'),
   adminSetAlias: (ip: string, alias: string) => req('PUT', '/admin/ip-aliases', { ip, alias }),
   adminGroup: (id: string) => req<AdminGroup>('GET', `/admin/groups/${id}`),
   adminUpdateGroup: (id: string, info: { name: string; intro: string }) => req('PUT', `/admin/groups/${id}`, info),
@@ -265,6 +289,8 @@ export interface AdminReport {
   note?: string
 }
 export interface AdminLink { code: string; createdAt: string; nickname: string | null; graphId: string | null; graph: SharedGraph }
+/** 1.3.2: 지금 열린 관리자 확인 */
+export interface AdminSession { who: string; role: string; user: string; createdAt: string; expiresAt: string; current: boolean }
 export interface AdminLogin { id: number; ip: string; ok: boolean; agent: string; at: string; alias: string; who?: string; /** 1.3.0 로그인 하나로: 어느 그려봄 계정(별명)으로 들어왔는지 */ user?: string }
 export interface AdminUser {
   id: string; nickname: string; createdAt: string; agreedAt: string; lastSeenAt: string
@@ -289,7 +315,7 @@ export interface AdminOverview {
     completed: number; letters: number; cheers: number; moments: number; online: number; openReports: number; answers: number
     /** 만 14세 미만이라 가입을 막은 횟수 (누적) */
     under14Blocked?: number
-    storage: { db: number; backups: number; backupBytes: number; latest: string | null }
+    storage: { db: number; backups: number; backupBytes: number; latest: string | null; /** 1.3.2: 마지막 자동 백업 시각 (ISO) */ latestAt?: string | null }
     scales: { scale: string; n: number }[]
     week: { signups: number; visitors: number; graphs: number; posts: number; cheers: number }
     daily: { day: string; signups: number; graphs: number }[]
@@ -306,12 +332,12 @@ export type StatKey = 'signups' | 'graphs' | 'groups' | 'posts' | 'cheers' | 'an
 export interface AdminStats { from: string; to: string; rows: ({ day: string } & Record<StatKey, number>)[]; total: Record<StatKey, number> }
 export interface Notice { title: string; body: string; at: string }
 export interface AdminNotice extends Notice { on: boolean; /** 예약 게시 (실험) */ from?: string; to?: string }
-export interface SiteConfig { publicUrl: string | null; developer: Developer | null; operator: Operator | null; /** 푸터 한 줄 */ footer?: string; /** 약관 시행일 YYYY-MM-DD */ policyDate?: string; /** 약관 · 처리방침의 최근에 바뀐 점 (관리자 ‘약관 다시 동의’) */ termsChange?: { summary: string; at: string }; /** 개발 테스트 서버 */ dev?: boolean; /** 점검 중 (실험) */ maintenance?: { message: string; at: string }; /** 켜진 실험 묶음 */ flags?: string[] }
+export interface SiteConfig { publicUrl: string | null; developer: Developer | null; operator: Operator | null; /** 푸터 한 줄 */ footer?: string; /** 약관 시행일 YYYY-MM-DD */ policyDate?: string; /** 약관 · 처리방침을 밖에 둘 때 그 주소 (없으면 앱 안의 예시본) */ termsUrl?: string; privacyUrl?: string; /** 약관 · 처리방침의 최근에 바뀐 점 (관리자 ‘약관 다시 동의’) */ termsChange?: { summary: string; at: string }; /** 개발 테스트 서버 */ dev?: boolean; /** 점검 중 (실험) */ maintenance?: { message: string; at: string }; /** 1.3.2: 한 시간 안에 시작하는 점검 예약 */ maintenanceSoon?: { message: string; from: string }; /** 켜진 실험 묶음 */ flags?: string[] }
 
 /** 서버 설정(.env) 중 화면에 필요한 것. 서버가 없으면 빈 설정. 한 번만 받아 둔다. */
 let cfg: Promise<SiteConfig> | null = null
 export const siteConfig = () =>
-  (cfg ??= req<SiteConfig>('GET', '/config').catch((): SiteConfig => ({ publicUrl: null, developer: null, operator: null })))
+  (cfg ??= req<SiteConfig>('GET', '/config').catch((): SiteConfig => { cfg = null; return { publicUrl: null, developer: null, operator: null } })) // 1.3.2 점검: 실패한 폴백은 캐시하지 않는다
 
 /** 공유 링크의 앞부분. 서버 .env 의 PUBLIC_URL, 없거나 서버가 없으면 지금 접속한 주소. */
 export const shareBase = () => siteConfig().then((c) => c.publicUrl || location.origin)
@@ -324,14 +350,15 @@ export const remoteRepo: Repo = {
   save: (g) =>
     req('PUT', `/graphs/${g.id}`, { graph: g }).then(
       () => {
-        dropPending(g.id)
+        dropPending(g.id); lastPending = false
         return true
       },
       // 인터넷이 끊겼으면 이 기기에 잠시 두었다가 연결되면 올린다
       (e) => siteConfig().then((c) => {
         if (!(e instanceof ApiError && e.status === 0 && (c.dev || c.flags?.includes('graph')))) return false
-        setPending({ ...pendingAll(), [g.id]: g })
-        return true
+        const kept = setPending({ ...pendingAll(), [g.id]: g }) // 기기에 못 두면 실패로 알린다
+        lastPending = kept
+        return kept
       }),
     ),
   remove: (id) => req('DELETE', `/graphs/${id}`).then(() => true, () => false),
@@ -347,18 +374,22 @@ export interface AdminBlock { limit: string; kind: 'ip' | 'name' | 'user' | 'all
 export interface PrivacyRequest { id: string; kind: string; who: string; detail: string; receivedAt: string; status: string; doneAt: string; note: string }
 export interface AdminOrg { /** 등록할 때 확인한 내용 (관리자가 만든 동아리 · 예전 동아리는 없음) */ agreed?: { at: string; by: string; notice: string[] } | null; invite?: string; id: string; name: string; createdAt: string; groups: { id: string; name: string; code: string }[]; managers: { id: string; nickname: string }[] }
 export interface OrgPeriod { joined: number; graphs: number; posts: number; cheers: number; events: number; attended: number }
-export interface MyOrg { id: string; name: string; code: string; invite: string; managers: { id: string; nickname: string; me: boolean }[]; groups: { id: string; name: string; code: string; report: GroupReport; period: OrgPeriod | null; /** 모임장이 모임 소식을 꺼 둠 */ newsOff?: boolean }[]; total: { groups: number; members: number; sharers: number; posts: number; moments: number; cheers: number; done: number; drawing: number } }
+export interface MyOrg { id: string; name: string; /** 1.3.2: 로고(이모지 · 글자 2자) */ logo?: string; code: string; invite: string; /** 1.3.2: 초대 링크 만료 */ inviteUntil?: string; managers: { id: string; nickname: string; me: boolean }[]; groups: { id: string; name: string; code: string; /** 1.3.2: 담당자만 보는 모임장 메모 · 이어진 때 · 방법 */ note?: string; linkedAt?: string; linkedHow?: string; report: GroupReport; period: OrgPeriod | null; /** 모임장이 모임 소식을 꺼 둠 */ newsOff?: boolean }[]; total: { groups: number; members: number; sharers: number; posts: number; moments: number; cheers: number; done: number; drawing: number } }
 
 /* ───── 실험: 인터넷 없이 쓰기 ───── */
+/** 1.3.2 점검: 마지막 저장이 서버가 아니라 이 기기 임시 보관으로 끝났는지 (편집기 뱃지가 ‘임시 저장’ 이라고 말하게) */
+let lastPending = false
+export const wasPending = () => lastPending
 const PENDING = 'geuryeobom:pending'
 const pendingAll = (): Record<string, LifeGraph> => {
   try { return JSON.parse(localStorage.getItem(PENDING) ?? '{}') } catch { return {} }
 }
-const setPending = (m: Record<string, LifeGraph>) => {
+const setPending = (m: Record<string, LifeGraph>): boolean => {
   try {
     if (Object.keys(m).length) localStorage.setItem(PENDING, JSON.stringify(m))
     else localStorage.removeItem(PENDING)
-  } catch { /* 기기 저장이 막혀 있으면 어쩔 수 없다 */ }
+    return true
+  } catch { return false } // 기기 저장이 막혀 있으면 실패로
 }
 const dropPending = (id: string) => {
   const m = pendingAll()
@@ -375,7 +406,7 @@ export async function flushPending() {
       dropPending(id)
     } catch (e) {
       // 서버가 받지 않는 그래프(지워짐 · 남의 것)는 버리고, 아직 연결이 안 되면 그대로 둔다
-      if (e instanceof ApiError && e.status !== 0 && e.status !== 503 && e.status !== 401) dropPending(id)
+      if (e instanceof ApiError && [400, 403, 404].includes(e.status)) dropPending(id) // 1.3.2 점검: 확정 거절만 버리고 429 · 5xx · 점검 중은 둔다
     }
   }
 }

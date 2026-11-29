@@ -37,6 +37,8 @@ export const moodOf = (k?: string) => MOOD_COLORS.find((c) => c.key === k)
 export const isQuietHour = (hour = new Date().getHours()) => hour >= 22 || hour < 5
 
 export const EMOTIONS = ['설렘', '기쁨', '뿌듯함', '편안함', '고마움', '그리움', '담담함', '속상함', '외로움', '불안함', '화남', '복잡함']
+/** 1.3.2: ‘더 많은 감정’ 을 펼치면 나오는 단어 (기본 12개로 부족할 때) */
+export const EMOTIONS_MORE = ['후련함', '자랑스러움', '든든함', '궁금함', '신남', '애틋함', '민망함', '지침', '서운함', '억울함', '막막함', '아쉬움', '두려움', '홀가분함', '벅참', '멍함']
 
 export const ENTRY_QUESTIONS: { key: Exclude<keyof EntryReflection, 'extra'>; q: string; placeholder: string }[] = [
   { key: 'feeling', q: '그때 나는 어떤 기분이었나요?', placeholder: '단어 하나여도 좋아요' },
@@ -91,7 +93,7 @@ export const setByAge = (age: number): 'basic' | 'career' | 'school' => (age < 2
 export const questionsOf = (g: { questionSet?: string }) => QUESTION_SETS[(g.questionSet as keyof typeof QUESTION_SETS) ?? 'basic']?.questions ?? ENTRY_QUESTIONS
 
 /** ‘지금의 나를 표현하는 단어’ 가 막막할 때 눌러 고르는 카드 (실험) */
-export const WORD_CARDS = ['자라는 중', '조용한 단단함', '천천히 가는 사람', '호기심 많은', '다정한', '버티는 중', '새로 시작하는', '웃음 많은', '생각이 깊은', '용기 내는 중', '나를 알아가는 중', '흔들려도 괜찮은', '꿈꾸는', '따뜻한', '솔직한', '쉬어 가는 중']
+export const WORD_CARDS = ['자라는 중', '조용한 단단함', '천천히 가는 사람', '호기심 많은', '다정한', '버티는 중', '새로 시작하는', '웃음 많은', '생각이 깊은', '용기 내는 중', '나를 알아가는 중', '흔들려도 괜찮은', '꿈꾸는', '따뜻한', '솔직한', '쉬어 가는 중', '길을 찾는 중', '다시 일어나는', '귀 기울이는', '한 걸음씩', '마음이 넓어지는', '나답게', '기다릴 줄 아는', '씩씩한', '물음표 많은', '반짝이는 중']
 
 export const NOW_QUESTIONS: { key: keyof CurrentReflection; q: string; placeholder: string; short?: boolean }[] = [
   { key: 'changed', q: '예전과 비교해 달라진 점이 있나요?', placeholder: '작은 변화도 괜찮아요' },

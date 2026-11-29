@@ -10,7 +10,7 @@
 
 <br>
 
-![version](https://img.shields.io/badge/version-1.3.1-E6A79A?style=flat-square)
+![version](https://img.shields.io/badge/version-1.4.0-E6A79A?style=flat-square)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-A9C7B8?style=flat-square)
 ![React](https://img.shields.io/badge/React-19-D8C9E9?style=flat-square&logo=react&logoColor=514943)
 ![Node](https://img.shields.io/badge/Node-24-F3D7A5?style=flat-square&logo=nodedotjs&logoColor=514943)
@@ -18,7 +18,7 @@
 ![Docker](https://img.shields.io/badge/Docker-ready-94BEDF?style=flat-square&logo=docker&logoColor=white)
 ![mobile](https://img.shields.io/badge/PC%20%C2%B7%20Mobile-ready-E6A79A?style=flat-square)
 
-[**📦 내려받기**](https://github.com/hatility/Gryeobom/releases/latest) · [**📖 사용 설명서**](docs/GUIDE.md) · [**🆕 1.3.0 에서 달라진 것**](#-130-에서-달라진-것) · [**🚀 우리 기관에서 열기**](#-우리-기관에서-열기)
+[**📦 내려받기**](https://github.com/hatility/Gryeobom/releases/latest) · [**📖 사용 설명서**](docs/GUIDE.md) · [**🆕 1.4.0 에서 달라진 것**](#-140-에서-달라진-것) · [**🚀 우리 기관에서 열기**](#-우리-기관에서-열기)
 
 </div>
 
@@ -69,17 +69,26 @@
 
 <p align="center"><img src="docs/divider.svg" alt="" width="60%"></p>
 
-## 🆕 1.3.0 에서 달라진 것
+## 🆕 1.4.0 에서 달라진 것
 
 > [!NOTE]
-> **1.3.1 (2026-11-27)** — 만 14세 미만은 가입할 수 없게 했어요. 가입할 때 생년월일로 만 나이를 확인하고 ‘저는 만 14세 이상이에요.’ 를 체크해요. 실험 기능이던 ‘보호자 동의’ 는 뺐고, 동아리(예전 이름 ‘기관’)를 등록할 때 확인하는 내용이 6줄로 늘면서 확인한 기록이 남아요. 수련관 · 학교처럼 모임을 묶는 곳을 부르던 ‘기관’ 은 ‘동아리’ 로 이름을 바꿨어요. 이미 가입한 분의 이용은 달라지지 않아요. 막힌 횟수는 누구인지 남기지 않고 관리자 ‘한눈에’ 에 숫자로만 보여요. PC 푸터는 처음 · 활동 · 안내서 · 약관 같은 공개 안내 화면에서만 보이고, 그리기 · 기록 · 모임 · 관리자 화면에서는 빠졌어요.
+> **1.4.0 (2026-11-29)** — **관리자 화면 새 틀**(어두운 사이드바 · 경로 표시 · ‘어디든 찾기’ Ctrl/⌘+K · 바닥 상태줄), **순간 창을 다섯 단계로**, 그리고 **이용약관 · 개인정보 처리방침을 밖에 둘 수 있게**(관리자 ‘사이트 설정’ 이나 `.env` 의 `TERMS_URL` · `PRIVACY_URL` 에 주소를 넣으면 `/terms` · `/privacy` 가 그리로 넘어가요. 비워 두면 앱 안의 문서가 **예시본** 안내와 함께 보여요). 푸터의 ‘하틸리티가 만든 상자’ 는 하틸리티 홈페이지로 가요. 약관 제12조(보호 조치를 했는데도 생긴 제3자의 불법 행위 · 장애)와 처리방침 10번(유출을 알면 72시간 안에 알림)에 문장을 더했어요. 1.3.2 로 만들던 것을 기능이 많이 늘어 1.4.0 으로 냈어요. **선 모양 고르기**(부드럽게 · 곧게 · 계단처럼 · 구간마다), 모임 소식 **예약**, 모임장이 내는 **이번 주 활동**, 내 그래프 **두 장 나란히**(/my/compare), 앨범 **책으로 인쇄**, 한 달에 한 번 알림, 동아리 리포트 **CSV · 월간 리포트 링크**, 마음 단어 넓히기와 모임의 마음 단어, 종이 활동지 **옮겨 적기**(/worksheet/type), 그리고 작은 손질 스무 가지(참여 코드 카드 · Ctrl+Enter · 오류마다 다음 행동 · 휴대폰 리포트 카드형 …)와 회원 · 모임장 · 동아리 담당자 · 운영자 편의 기능 열 가지씩(순간 사진 · 로그인 유지 기간 · 출석 QR · 한 줄 소감 · 월간 리포트 서랍 · 복원 리허설 · 점검 예약 …)이 들어갔어요. 깃허브 Actions 에서 push 마다 테스트가 돌아요. 수련관 · 학교처럼 모임을 묶는 곳을 부르던 ‘기관’ 을 **‘동아리’** 로 바꿨어요(주소 · 기록은 그대로). 관리자가 ‘약관 다시 동의’ 에 올리는 바뀐 점 글에 목록 · 굵게 · 링크 같은 **마크다운이 조금** 되고 미리보기가 붙었어요. 끝낸 모임은 첫 화면에서 빠지고, 만 14세 미만이라 막은 횟수가 관리자 ‘한눈에’ 에 숫자로만 보여요. 약관 · 처리방침 시행일은 2026-12-05 예요.
+>
+> **1.3.1 (2026-11-27)** — 만 14세 미만은 가입할 수 없게 했어요. 가입할 때 생년월일로 만 나이를 확인하고 ‘저는 만 14세 이상이에요.’ 를 체크해요. 실험 기능이던 ‘보호자 동의’ 는 뺐고, 동아리를 등록할 때 확인하는 내용이 6줄로 늘면서 확인한 기록이 남아요. 이미 가입한 분의 이용은 달라지지 않아요. PC 푸터는 처음 · 활동 · 안내서 · 약관 같은 공개 안내 화면에서만 보이고, 그리기 · 기록 · 모임 · 관리자 화면에서는 빠졌어요.
 
-> 더 많은 화면과 더 매끄러운 흐름, 그리고 검색에도 나오게 — 처음 온 사람부터 진행자 · 운영자까지 한 번에 다듬었어요.
+<table>
+  <tr>
+    <td align="center" width="50%" valign="top"><img src="docs/screenshots/v14-lines.jpeg" alt="선 모양 고르기 — 계단처럼"><br><b>📈 선 모양 고르기</b><br><sub>부드럽게 · 곧게 · 계단처럼 · 구간마다 — 마음은 곡선만이 아니니까.<br>결과 · 카드 · 나눈 선까지 같은 모양</sub></td>
+    <td align="center" width="50%" valign="top"><img src="docs/screenshots/v14-admin.jpeg" alt="관리자 화면 새 틀"><br><b>🧭 관리자 화면 새 틀</b><br><sub>어두운 사이드바 · 경로 · ‘어디든 찾기’(Ctrl/⌘+K) · 바닥 상태줄,<br>한눈에는 숫자 카드와 ‘오늘 할 일’ 먼저</sub></td>
+  </tr>
+</table>
+
+> 1.3.0 부터: 더 많은 화면과 더 매끄러운 흐름, 그리고 검색에도 나오게 — 처음 온 사람부터 진행자 · 운영자까지 한 번에 다듬었어요.
 
 <table>
   <tr>
     <td align="center" width="50%" valign="top"><img src="docs/screenshots/v13-activities.jpeg" alt="선 하나 활동"><br><b>🧭 선 하나 활동 · 진행자 안내서</b><br><sub>왼쪽에서 고르면 오른쪽에 크게 — 10분 활동 다섯 · 진행안 다섯, 누르면 그 틀로 바로 그리기</sub></td>
-    <td align="center" width="50%" valign="top"><img src="docs/screenshots/v13-footer.jpeg" alt="새 푸터와 만든 곳"><br><b>🗂️ 새 푸터 · 나만 보는 모아보기</b><br><sub>종이 카드 한 장에 그리기 · 함께 · 정보, 마음 서랍 · 편지함 · 내 흐름 · 소식함</sub></td>
+    <td align="center" width="50%" valign="top"><img src="docs/screenshots/v14-footer.jpeg" alt="새 푸터와 만든 곳"><br><b>🗂️ 새 푸터 · 나만 보는 모아보기</b><br><sub>종이 카드 한 장에 그리기 · 함께 · 정보, 마음 서랍 · 편지함 · 내 흐름 · 소식함</sub></td>
   </tr>
 </table>
 
@@ -128,7 +137,7 @@
 <summary><b>🆕 1.1.0 에서 달라진 것</b></summary>
 <br>
 
-> 휴대폰으로도, 모임으로도, 기관으로도 — 함께 그리는 길은 넓히고, 그리는 길은 더 단순하게.
+> 휴대폰으로도, 모임으로도, 동아리로도 — 함께 그리는 길은 넓히고, 그리는 길은 더 단순하게.
 
 <table>
   <tr>
@@ -136,7 +145,7 @@
     <td align="center" width="66%" valign="top"><img src="docs/screenshots/v11-draw.webp" alt="나의 시간 — 나이로 · 연도로 · 달로 · 시간으로"><br><b>🕰️ 달로 · 시간으로</b><br><sub>시작 달 ~ 끝 달, 또는 캠프 · 행사의 하루를 시각으로.<br>질문은 몇 개만 먼저, 언제든 건너뛰어도 괜찮아요</sub></td>
   </tr>
   <tr>
-    <td align="center" valign="top"><img src="docs/screenshots/v11-org.webp" alt="기관 화면"><br><b>🏫 기관</b><br><sub>담당자가 직접 등록하고, 연결 코드로 모임을 잇고,<br>누구인지 알 수 없는 통계로만 흐름을 봐요</sub></td>
+    <td align="center" valign="top"><img src="docs/screenshots/v132-org.jpeg" alt="동아리 화면"><br><b>🏫 동아리</b><br><sub>담당자가 직접 등록하고, 연결 코드로 모임을 잇고,<br>누구인지 알 수 없는 통계로만 흐름을 봐요</sub></td>
     <td align="center" valign="top"><img src="docs/screenshots/v11-present.webp" alt="큰 화면 진행"><br><b>🤝 모임 날을 함께</b><br><sub>모임장이 정하는 질문 · 순간 예시, 큰 화면 진행(주제 · 할 일 · 타이머 · QR),<br>진행안 · 소식 · 일정 · 출석 · 도우미</sub></td>
   </tr>
 </table>
@@ -153,7 +162,7 @@
 | 🎨 | **나의 선 더하기** | 인생 구간 띠 · 전환점 · 나만의 질문 · 질문 묶음(진로 · 관계 · 학교생활) · 단어 카드 · 고치기 전 모습 되돌리기 · A4 한 장 · 이미지 카드 배경 · 손글씨 |
 | 🤝 | **모임 더하기** | 질문 정하기 · 큰 화면 진행 · 진행안 · 소식 · 일정 · 출석 · 도우미 · 복제 · 끝내기 · 여러 모임 한 번에 · QR · 종이 활동지 |
 | 💛 | **응원 줄** | 나눈 그래프 바로 아래, 누르면 ✓ (받은 수는 여전히 그린 사람만) |
-| 🏫 | **기관** | 직접 등록(등록 전 확인 세 가지) · 연결 코드 · 기관 리포트 · 담당자 초대 · 기관 소식 한 번에 · 맨 위 ‘기관’ 메뉴 |
+| 🏫 | **동아리** | 수련관 · 학교처럼 모임을 묶는 곳(1.3.1 까지 ‘기관’) · 직접 등록(등록 전 확인 6줄) · 연결 코드 · 동아리 리포트 · 담당자 초대 · 동아리 소식 한 번에 · 맨 위 ‘동아리’ 메뉴 |
 | 📦 | **내 기록 · 문의** | 내 기록 모두 내려받기, 문의하기 · 운영자의 답은 ‘내 문의’ 에, 약관이 바뀌면 다시 동의 |
 | 🛠️ | **운영자 화면** | 메뉴 13개로 정리 · 한 시간마다 자동 백업(7일) · 서버 상태 · 진단 · 휴면 계정 · 요청 대장 · 공지 예약 · 점검 띠 · 관리자 계정 더 두기 · 새 신고 · 문의 알림 |
 | 🔐 | **안정성** | 다른 버전의 DB 로 열어도 깨지지 않게 저장 코드를 칸 이름으로 고정, 1.0.0 DB 를 그대로 이어받아요 |
@@ -214,8 +223,8 @@
 
 <table>
   <tr>
-    <td align="center" width="62%"><img src="docs/screenshots/year-review.png" alt="연말 돌아보기"><br><sub>하루 한 칸, 한 해의 마음 색 지도</sub></td>
-    <td align="center" width="38%"><img src="docs/screenshots/year-card.png" alt="연말 돌아보기 카드"><br><sub>한 장으로 저장해 간직해요</sub></td>
+    <td align="center" width="62%"><img src="docs/screenshots/v14-year-review.jpeg" alt="연말 돌아보기"><br><sub>하루 한 칸, 한 해의 마음 색 지도</sub></td>
+    <td align="center" width="38%"><img src="docs/screenshots/v14-year-card.jpeg" alt="연말 돌아보기 카드"><br><sub>한 장으로 저장해 간직해요</sub></td>
   </tr>
 </table>
 
@@ -252,7 +261,7 @@
 <p align="center"><img src="docs/screenshots/v12-result.jpeg" alt="완성된 인생 그래프" width="100%"></p>
 <p align="center"><sub>완성된 선 · 계절 빛깔 위에서 가장 높이 닿은 곳과 깊이 내려간 곳을 함께 돌아봐요</sub></p>
 <br>
-<p align="center"><img src="docs/screenshots/admin-person.png" alt="운영자 화면 — 사람 자세히" width="100%"></p>
+<p align="center"><img src="docs/screenshots/v14-admin-person.jpeg" alt="운영자 화면 — 사람 자세히" width="100%"></p>
 <p align="center"><sub>운영자 화면 · 한눈에 · 신고함 · 사람 자세히 · 백업과 복원</sub></p>
 </details>
 
@@ -278,10 +287,10 @@
 
 ## 🚀 우리 기관에서 열기
 
-[**Releases**](https://github.com/hatility/Gryeobom/releases/latest) 에서 `geuryeobom-v1.3.1.zip` 을 받아 서버에 풀고:
+[**Releases**](https://github.com/hatility/Gryeobom/releases/latest) 에서 `geuryeobom-v1.4.0.zip` 을 받아 서버에 풀고:
 
 ```bash
-cd v1.3.1
+cd v1.4.0
 cp .env.example .env     # 관리자 계정 · AUTH_SECRET · 운영 기관 · 문의처 이메일
 docker compose up -d --build
 ```
@@ -296,7 +305,7 @@ docker compose up -d --build
 1.3.0 은 서버가 처음 뜰 때 DB 에 칸 몇 개(신고 처리 메모 · 관리자 접속 기록의 계정 · 별 표시)를 스스로 더해요. 되돌리려면 백업이 필요하니 **백업 내려받기** 를 먼저 해 두고, 새 폴더에 풀어 쓰던 `.env` 를 옮긴 뒤:
 
 ```bash
-cd v1.3.1
+cd v1.4.0
 cp ../v1.2.0/.env .env
 docker compose up -d --build
 ```
@@ -330,7 +339,7 @@ docker compose up -d --build
 기록은 Docker 볼륨(`geuryeobom-data`)에 그대로 있어요. 올리기 전에 **관리자 화면 → 서버 · 백업 → 백업 내려받기** (또는 `./backup.sh`) 를 해 두고:
 
 ```bash
-cd v1.3.1
+cd v1.4.0
 cp ../v1.0.0/.env .env
 docker compose up -d --build
 ```
@@ -350,6 +359,7 @@ docker compose up -d --build
 | `AUTH_SECRET` | 로그인 비밀값. **꼭 채우고 바꾸지 마세요** (`openssl rand -hex 32`) |
 | `PUBLIC_URL` | 공유 · 초대 링크의 대표 주소 (예: `https://myline.example.kr`) |
 | `SERVICE_OPERATOR` · `PRIVACY_CONTACT` | 이용약관 · 처리방침에 보일 운영 기관과 문의처 이메일 |
+| `TERMS_URL` · `PRIVACY_URL` | 우리 기관의 이용약관 · 개인정보 처리방침이 있는 주소. 넣으면 `/terms` · `/privacy` 가 그리로 넘어가요 (관리자 ‘사이트 설정’ 에서도 넣을 수 있어요). 비우면 앱 안의 **예시본** 이 안내와 함께 보여요 |
 | `TRUSTED_PROXIES` | 리버스 프록시 · Cloudflare 뒤라면 그 대역 (예: `172.16.0.0/12`). 포트가 인터넷에 바로 열려 있으면 비워 두세요 |
 | `BACKUP_KEEP` | 한 시간에 하나 남기는 자동 백업을 몇 개 둘지 (기본 168 = 7일, 0 이면 끔) |
 
@@ -399,7 +409,8 @@ Gryeobom/
 
 | 버전 | 날짜 | 한 줄 |
 |---|---|---|
-| **1.3.1** | 2026-11-27 | 만 14세 미만은 가입할 수 없어요(생년월일 확인 · ‘만 14세 이상’ 체크) · 보호자 동의 실험 기능 뺌 · ‘기관’ 을 ‘동아리’ 로 · 동아리 등록 전 확인 6줄과 확인 기록 · 약관 시행일 · 막은 횟수는 관리자에 숫자로만 · 푸터는 공개 안내 화면에만 |
+| **1.4.0** | 2026-11-29 | 관리자 화면 새 틀 · 순간 창 다섯 단계 · 선 모양 고르기 · 약관 · 처리방침을 밖에 두기(예시본 안내) · 소식 예약 · 이번 주 활동 · 두 장 나란히 · 앨범 책 인쇄 · 월 1회 알림 · 리포트 CSV · 월간 링크 · 마음 단어 · 활동지 옮겨 적기 · 손질 스무 가지 · 깃허브 Actions 테스트 · ‘기관’ 을 ‘동아리’ 로 · 약관 ‘바뀐 점’ 마크다운 · 시행일 2026-12-05 |
+| 1.3.1 | 2026-11-27 | 만 14세 미만은 가입할 수 없어요(생년월일 확인 · ‘만 14세 이상’ 체크) · 보호자 동의 실험 기능 뺌 · 동아리 등록 전 확인 6줄과 확인 기록 · 푸터는 공개 안내 화면에만 |
 | 1.3.0 | 2026-11-27 | 새 화면 열 곳(1분 투어 · 선 하나 활동 · 진행자 안내서 · 모임 앨범 · 함께 그리기 …) · 그리기 흐름 · 접근성 · 검색 노출 · 푸터 새 틀 |
 | 1.2.0 | 2026-11-20 | 새 사이트 틀(감성 일기장 · 손글씨 로고 · 아래 둥근 메뉴) · 작은 장면들 · 용어 · 문체 맞추기 · 약관 시행일 |
 | 1.1.1 | 2026-11-11 | 모바일(아이폰) 화면 넘침 · 글자 수 · 자잘한 오류 고침 |
@@ -407,7 +418,7 @@ Gryeobom/
 | 1.0.0 | 2026-11-04 | 첫 정식 버전 — 그래프 · 회고 · 모임 · 공유 링크 · 오늘의 한 줄 · 연말 돌아보기 · 운영자 화면 |
 
 > [!NOTE]
-> 1.3.1 부터 **만 14세 미만은 가입할 수 없어요** (로그인 없이 기기에 저장하며 쓰는 것은 누구나 돼요). 동아리(수련관 · 학교) 담당자는 만 14세 미만에게 가입을 권하지 말아 주세요. 이용약관 · 개인정보 처리방침은 운영 전에 기관의 검토를 받아 주세요.
+> 1.3.1 부터 **만 14세 미만은 가입할 수 없어요** (로그인 없이 기기에 저장하며 쓰는 것은 누구나 돼요). 동아리(수련관 · 학교) 담당자는 만 14세 미만에게 가입을 권하지 말아 주세요. 앱 안의 이용약관 · 개인정보 처리방침은 **예시본**이에요. 직접 운영하는 곳은 자기 서비스에 맞는 문서를 마련해 주소를 넣어 주세요 (‘사이트 설정’ 이나 `TERMS_URL` · `PRIVACY_URL`). 예시본을 그대로 써서 생긴 문제는 운영하는 곳의 책임이고, Team HATILITY · 개발자 · 하남시청소년수련관은 책임지지 않아요.
 
 ## 💛 만든 사람
 

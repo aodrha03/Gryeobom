@@ -34,6 +34,7 @@ export default function Worksheet() {
           <h1 className="page-title">종이 활동지</h1>
           <p className="muted">기기 없이 교실에서 먼저 그려 보고, 나중에 그려봄에 옮겨 적을 수 있어요. A4 한두 장으로 인쇄돼요.</p>
         </div>
+        <Link to="/worksheet/type" className="btn btn-ghost">다 적은 활동지 옮겨 적기 ›</Link>
       </header>
       <div className="worksheet-options no-print card">
         <div className="field-row">

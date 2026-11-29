@@ -18,17 +18,24 @@ export function useLabs(key: Flag | 'any') {
 export async function downloadMyData() {
   const res = await fetch('/api/me/export', { credentials: 'same-origin' })
   if (!res.ok) throw new Error('내려받지 못했어요. 잠시 뒤에 다시 해 볼까요?')
-  const blob = new Blob([JSON.stringify(await res.json(), null, 2)], { type: 'application/json' })
+  const data = await res.json()
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
   a.download = `그려봄-내기록-${new Date().toISOString().slice(0, 10)}.json`
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  // 1.3.2: 순간 표는 CSV 로도 (엑셀에서 바로 열어 보게) — 그래프 · 때 · 순간 · 마음 · 감정 · 설명
+  const rows: (string | number)[][] = [['그래프', '때', '순간', '마음(-5~5)', '감정', '설명']]
+  for (const g of (data.graphs ?? []) as { title: string; timeScale: string; entries: { timePoint: number; title: string; emotionScore: number; emotionLabel: string; description: string }[] }[]) {
+    for (const e of g.entries ?? []) rows.push([g.title || '나의 작은 인생 이야기', g.timeScale === 'age' ? `${e.timePoint}살` : String(e.timePoint), e.title, e.emotionScore, e.emotionLabel, e.description])
+  }
+  if (rows.length > 1) setTimeout(() => downloadCsv(`그려봄-순간표-${new Date().toISOString().slice(0, 10)}.csv`, rows), 400)
 }
 
 /** 표를 CSV 로 (엑셀에서 한글이 깨지지 않게 BOM) */
 export function downloadCsv(name: string, rows: (string | number)[][]) {
-  const esc = (v: string | number) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v))
+  const esc = (v: string | number) => { const t = /^[=+\-@\t\r]/.test(String(v)) ? `'${v}` : String(v); return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t } // 수식 주입 방지
   const blob = new Blob(['\uFEFF' + rows.map((r) => r.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)

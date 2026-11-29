@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
 import type { GraphPoint, LifeStage, TimeScale } from '../types'
 import { sortEntries } from '../store'
-import { hourTicks, invert, layoutLabels, smoothPath, spreadSameTime, sx, sy, ticks, type Frame } from '../graph'
+import { hourTicks, invert, layoutLabels, linePath, smoothPath, spreadSameTime, sx, sy, ticks, type Frame } from '../graph'
 import { SEASON_NAME, endsNow, rangeLabel, scoreWord, seasonOf, signed, timeLabel, type Season } from '../content'
 
 /** 달 범위를 계절 띠로 묶는다 (t = 연도×12 + 0~11) */
@@ -89,7 +89,8 @@ export default function LifeGraph({
   // 나이 · 연도는 한 달 단위, 월 기준은 한 주(4분의 1달) 단위까지
   const step = timeScale === 'month' ? 4 : timeScale === 'hour' ? 6 : 12
   const tl = (t: number) => timeLabel(timeScale, t, [start, end])
-  const line = smoothPath(xy)
+  const kinds = sorted.map((p) => p.shapeFrom) // 1.3.2: 점마다 ‘여기서부터 어떤 선’
+  const line = linePath(xy, kinds)
   // 지난 선은 이 그래프의 기간 안에 있는 점만 (끝에 몰려 모양이 바뀌지 않게)
   const ghostLine = ghost
     ? smoothPath(spreadSameTime(sortEntries(ghost.filter((p) => p.timePoint >= start && p.timePoint <= end)).map((p) => ({ x: sx(f, p.timePoint), y: sy(f, p.emotionScore) })), 18, f.l, w - f.r))
@@ -100,7 +101,7 @@ export default function LifeGraph({
     const g = sortEntries(ghost.filter((p) => p.timePoint >= start && p.timePoint <= end)).map((p) => ({ x: sx(f, p.timePoint), y: sy(f, p.emotionScore) }))
     if (g.length < 2) return ''
     const back = smoothPath([...g].reverse())
-    return `${smoothPath(xy)} L${back.slice(1)} Z`
+    return `${linePath(xy, kinds)} L${back.slice(1)} Z`
   })()
   const y0 = sy(f, 0)
   const area = xy.length > 1 ? `${line} L${xy[xy.length - 1].x},${y0} L${xy[0].x},${y0} Z` : ''

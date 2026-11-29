@@ -25,6 +25,8 @@ services:
       DEV_URL: "${DEV_URL:-}"
       SERVICE_OPERATOR: "${SERVICE_OPERATOR:-}"
       PRIVACY_CONTACT: "${PRIVACY_CONTACT:-}"
+      TERMS_URL: "${TERMS_URL:-}"
+      PRIVACY_URL: "${PRIVACY_URL:-}"
     volumes:
       - data:/data
 

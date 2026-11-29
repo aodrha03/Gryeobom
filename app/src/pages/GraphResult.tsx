@@ -3,6 +3,7 @@ import { confirmDialog } from '../components/confirm'
 import { isMobile } from '../device'
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
+import EntryPhoto from '../components/EntryPhoto'
 import { useLabs } from '../labs'
 import { api, shareBase, type GroupSummary } from '../api'
 import { useAuth, useRepo } from '../auth'
@@ -222,6 +223,7 @@ export default function GraphResult() {
                   </div>
                   <h3>{e.turningPoint && <span className="turning-tag" title="전환점">★</span>}{e.title || '이름 없는 순간'}</h3>
                   {e.emotionLabel && <span className="chip chip-static">{e.emotionLabel}</span>}
+                  <EntryPhoto entryId={e.id} />
                   {e.description && <p>{e.description}</p>}
                   {answers.length + mine.length > 0 && (
                     <dl className="reflection">
@@ -585,7 +587,7 @@ function LinkShare({ graph, ready, makeShared, ensureOpen, deps }: {
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => setCopied(true), () => setCopied(false))
   const off = async (code: string) => {
     if (!await confirmDialog('이 링크를 끌까요? 받은 사람도 더는 볼 수 없어요.')) return
-    await api.deleteLink(code).catch(() => {})
+    try { await api.deleteLink(code) } catch (e) { window.alert(e instanceof Error ? e.message : '링크를 끄지 못했어요. 연결을 확인하고 다시 해 주세요.'); return } // 1.3.2 점검: 끈 척하지 않는다
     if (link.endsWith(`/s/${code}`)) setLink('')
     loadMine()
   }

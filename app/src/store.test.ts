@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { GROUP_POST, decodeShared, encodeShared, postShared, sanitizePostOptions, toShared } from './share'
-import { hourTicks, invert, layoutLabels, smoothPath, spreadSameTime, sx, sy, type Frame } from './graph'
+import { hourTicks, invert, layoutLabels, linePath, smoothPath, spreadSameTime, sx, sy, type Frame } from './graph'
 import { newEntry, newGraph, normalizeGraph, sortEntries } from './store'
 import { fromParts, hourInput, hourOf, monthIndex, monthInput, monthOf, presetRange, rangeLabel, rangeValid, seasonOf, sinceLabel, timeLabel, timeParts, withPrompts } from './content'
 import { resolveTheme } from './view'
@@ -251,4 +251,15 @@ it('시각 눈금은 폭에 맞춰 겹치지 않고, 며칠이면 자정에만 �
   expect(two.length).toBeLessThanOrEqual(6)
   expect(two.find(([t]) => t === h(10, 0))?.[1]).toBe('11/10')
   expect(hourTicks(h(1, 0), h(14, 0), 420).every(([, l]) => l.includes('/'))).toBe(true)
+})
+
+// 1.3.2: 선 모양 — 모두 부드럽게면 지금까지의 곡선, 곧게는 L, 계단은 H V, 섞이면 구간마다
+it('linePath: 선 모양마다 다른 명령으로 그려진다', () => {
+  const pts = [{ x: 0, y: 10 }, { x: 10, y: 0 }, { x: 20, y: 10 }]
+  expect(linePath(pts)).toBe(smoothPath(pts))
+  expect(linePath(pts, ['curve', 'curve', 'curve'])).toBe(smoothPath(pts))
+  expect(linePath(pts, ['straight', 'straight'])).toBe('M0.0,10.0 L10.0,0.0 L20.0,10.0')
+  expect(linePath(pts, ['step', 'step'])).toBe('M0.0,10.0 H10.0 V0.0 H20.0 V10.0')
+  expect(linePath(pts, ['curve', 'step'])).toBe('M0.0,10.0 C5.0,10.0 5.0,0.0 10.0,0.0 H20.0 V10.0')
+  expect(linePath([pts[0]], ['step'])).toBe('')
 })

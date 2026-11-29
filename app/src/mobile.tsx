@@ -14,7 +14,8 @@ import { ViewPanel } from './components/ViewSettings'
 import { greeting, lineColorOf } from './content'
 import { switchLayout } from './device'
 import { downloadMyData, useLabs } from './labs'
-import { GroupNews, OrgHomeCard, GroupTopics, Resume, TodayQuestion } from './pages/Home'
+import { GroupNews, JoinCodeCard, OrgHomeCard, GroupTopics, Resume, TodayQuestion, useMyOrgs } from './pages/Home'
+import { canRemind, remindOn, setRemind } from './remind'
 import { formatDate, graphPoints, graphTitle } from './store'
 import type { LifeGraph as Graph } from './types'
 
@@ -120,9 +121,11 @@ export function MobileHome() {
           <span className="m-start-title">새 그래프 그리기</span>
           <span className="m-start-sub">기억에 남는 순간을 점으로 이어 봐요</span>
         </Link>
+        <Link to="/graph/new?tpl=week" className="m-week">10분 · 이번 주 한 선 바로 그리기 ›</Link>
       </section>
 
       <Resume />
+      <JoinCodeCard />
       <TodayQuestion />
 
       {graphs && graphs.length > 0 && (
@@ -174,10 +177,12 @@ export function Me() {
   const labsOrg = useLabs('org')
   const labsMe = useLabs('me')
   const newAnswers = useNewAnswers()
+  const myOrgs = useMyOrgs() // 1.3.2: 동아리 줄은 담당자에게만
+  const [remind, setRemindState] = useState(remindOn()) // 1.3.2: 한 달에 한 번 알림
   const [footer, setFooter] = useState('')
   useEffect(() => { siteConfig().then((c) => setFooter(c.footer ?? '')) }, [])
   const logout = async () => {
-    await api.logout().catch(() => {})
+    try { await api.logout() } catch { window.alert('로그아웃하지 못했어요. 연결을 확인하고 다시 눌러 주세요.'); return }
     setUser(null)
     navigate('/')
   }
@@ -203,6 +208,7 @@ export function Me() {
       <h2 className="m-group-title">기록</h2>
       <nav className="m-list">
         <Link to="/my" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M4 4h12a2 2 0 0 1 2 2v14H6a2 2 0 0 0-2 2zM4 4v18M8 8h6')}</span>기록 모아보기<Chevron /></Link>
+        <Link to="/my/compare" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M3 5h7v14H3zM14 5h7v14h-7zM5 14l2-3 2 2M16 13l2-4 2 5')}</span>두 장 나란히 보기<Chevron /></Link>
         {user && <Link to="/me/overview" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M3 17l5-6 4 4 5-7 4 5M3 21h18')}</span>내 흐름<Chevron /></Link>}
         {user && <Link to="/lines" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M4 7h16M4 12h10M4 17h13')}</span>오늘의 한 줄 모아보기<Chevron /></Link>}
         <Link to="/words" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M4 5h16v6H4zM4 13h16v6H4zM10 8h4M10 16h4')}</span>마음 서랍<Chevron /></Link>
@@ -211,17 +217,25 @@ export function Me() {
         <Link to={`/review/${new Date().getFullYear()}`} className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M4 6h16v14H4zM4 10h16M8 3v4M16 3v4')}</span>한 해 돌아보기<Chevron /></Link>
         <Link to="/example" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M3 16c3 0 4-8 7-8s3 6 6 6 3-5 5-5')}</span>예시 그래프<Chevron /></Link>
         {labs && <Link to="/worksheet" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M6 9V3h12v6M6 18H4v-7h16v7h-2M6 15h12v6H6z')}</span>종이 활동지 인쇄<Chevron /></Link>}
-        {labsOrg && user && <Link to="/org" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M3 21h18M5 21V7l7-4 7 4v14M9 12h.01M15 12h.01M9 16h.01M15 16h.01')}</span>동아리<Chevron /></Link>}
+        {labs && <Link to="/worksheet/type" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M4 4h16v16H4zM8 9h8M8 13h8M8 17h5')}</span>종이 활동지 옮겨 적기<Chevron /></Link>}
+        {labsOrg && user && !!myOrgs?.length && <Link to="/org" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M3 21h18M5 21V7l7-4 7 4v14M9 12h.01M15 12h.01M9 16h.01M15 16h.01')}</span>내가 맡은 동아리<Chevron /></Link>}
       </nav>
 
       <h2 className="m-group-title">보기</h2>
       <div className="m-list m-view"><ViewPanel /></div>
+      {canRemind() && (
+        <div className="m-list"><label className="m-row m-remind">
+          <input type="checkbox" checked={remind} onChange={async (e) => setRemindState(await setRemind(e.target.checked))} />
+          <span>한 달에 한 번 ‘오늘의 한 줄’ 알림<small className="muted">이 기기에서만 · 브라우저가 허락할 때만 · 서버로 가는 건 없어요</small></span>
+        </label></div>
+      )}
 
       <h2 className="m-group-title">둘러보기</h2>
       <nav className="m-list">
         <Link to="/welcome" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M5 12h14M13 6l6 6-6 6')}</span>1분 투어<Chevron /></Link>
         <Link to="/activities" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M3 17c4 0 5-10 9-10s5 8 9 2')}</span>선 하나 활동<Chevron /></Link>
         <Link to="/guide" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M4 4h12l4 4v12H4zM8 12h8M8 16h5')}</span>진행자 안내서<Chevron /></Link>
+        {labsOrg && user && !myOrgs?.length && <Link to="/org" className="m-row"><span className="m-row-ic" aria-hidden="true">{I('M3 21h18M5 21V7l7-4 7 4v14M9 12h.01M15 12h.01M9 16h.01M15 16h.01')}</span>동아리 등록 <small className="muted">수련관 · 학교 담당자</small><Chevron /></Link>}
       </nav>
 
       <h2 className="m-group-title">정보</h2>

@@ -87,6 +87,9 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     publicUrl,
     developer: Object.values(developer).some(Boolean) ? developer : null,
     operator: v('SERVICE_OPERATOR') || privacy ? { name: v('SERVICE_OPERATOR').slice(0, 60), contact: privacy } : null,
+    // 이용약관 · 처리방침을 다른 곳(운영자 홈페이지)에 뒀을 때의 주소. 있으면 /terms · /privacy 가 그리로 넘어간다 (1.4.0)
+    termsUrl: link('TERMS_URL'),
+    privacyUrl: link('PRIVACY_URL'),
     warnings,
   }
 }

@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { confirmDialog } from '../components/confirm'
 import { smoothPath, spreadSameTime, sx, sy, type Frame } from '../graph'
+import type { LineShape, SegShape } from '../types'
+/** 선 모양 (1.3.2): 2단계 그래프 위 고르기 한 줄 */
+const LINE_SHAPES: [LineShape, string][] = [['curve', '부드럽게'], ['straight', '곧게'], ['step', '계단처럼'], ['mixed', '구간마다']]
+const SHAPE_SAY: Record<LineShape, string> = { curve: '마음이 천천히 물들듯 바뀌었을 때', straight: '쭉 오르거나 쭉 내려간 시간. 점과 점을 곧게 이어요', step: '그 마음이 한동안 이어지다가 어느 날 뚝 바뀌었을 때', mixed: '어떤 때는 서서히, 어떤 때는 갑자기. 순간마다 골라요' }
 import { SAMPLE } from './Example'
 import { Link, useParams, useSearchParams } from 'react-router'
+import NearLimit from '../components/NearLimit'
+import EntryPhoto from '../components/EntryPhoto'
+import { removePhoto } from '../photos'
 import { useNavigate } from '../nav'
+import { wasPending } from '../api'
 import LifeGraph from '../components/LifeGraph'
 import HourRange from '../components/HourRange'
-import { EASY_Q, STARTERS, EMOTIONS, QUESTION_SETS, setOf, setByAge, WORD_CARDS, questionsOf, NOW_QUESTIONS, STEPS, HELPLINE, EMOTION_NOTES, LINE_COLORS, WEEKS, eul, lineColorOf, iga, monthFull, monthIndex, rangeLabel, scoreWord, signed, timeLabel, timeParts, fromParts, presetLabel, presetRange, hourInput, hourOf, monthInput, monthOf, rangeValid, todayAt, withPrompts, momentExamples } from '../content'
+import { EASY_Q, STARTERS, EMOTIONS, EMOTIONS_MORE, QUESTION_SETS, setOf, setByAge, WORD_CARDS, questionsOf, NOW_QUESTIONS, STEPS, HELPLINE, EMOTION_NOTES, LINE_COLORS, WEEKS, eul, lineColorOf, iga, monthFull, monthIndex, rangeLabel, scoreWord, signed, timeLabel, timeParts, fromParts, presetLabel, presetRange, hourInput, hourOf, monthInput, monthOf, rangeValid, todayAt, withPrompts, momentExamples } from '../content'
 import { api } from '../api'
 import { useAuth, useRepo } from '../auth'
 import { dayKey, momentPoint } from '../journal'
@@ -49,7 +57,7 @@ export default function GraphEditor() {
   const repo = useRepo()
   // undefined = 불러오는 중, null = 없음
   const [graph, setGraph] = useState<Graph | null | undefined>(() => (id ? undefined : newGraph()))
-  const [save, setSave] = useState<'idle' | 'saving' | 'saved' | 'error'>(id ? 'saved' : 'idle')
+  const [save, setSave] = useState<'idle' | 'saving' | 'saved' | 'pending' | 'error'>(id ? 'saved' : 'idle')
   const [savedAt, setSavedAt] = useState('') // 마지막으로 저장된 시각 (HH:MM)
   const dirty = useRef(false)
   const persisted = useRef(!!id)
@@ -73,7 +81,7 @@ export default function GraphEditor() {
         const qs = g.questionSet as Graph['questionSet'] | ''
         // 모임장이 정한 질문 (실험): 시작할 때 옮겨 둔다 (나중에 모임이 바꿔도 이 그래프는 그대로)
         const pr = (g as { prompts?: GroupPrompts | null }).prompts
-        const prompts = pr && (pr.moments?.length || pr.reflect || pr.now) ? { moments: pr.moments, reflect: pr.reflect, now: pr.now } : undefined
+        const prompts = pr && (pr.moments?.length || pr.reflect || pr.now || pr.words?.length) ? { moments: pr.moments, reflect: pr.reflect, now: pr.now, ...(pr.words?.length ? { words: pr.words } : {}) } : undefined
         setGraph((x) => x && !x.groupId ? { ...x, ...(p ? { ...presetRange(p), title: p.title || x.title } : {}), ...(qs ? { questionSet: qs } : {}), ...(prompts ? { prompts } : {}), groupId: g.id, visibility: 'link' } : x)
       },
       () => setGroup(null),
@@ -149,14 +157,17 @@ export default function GraphEditor() {
 
   // 바뀔 때마다 자동 저장. 서버에는 0.5초 모아서, 순서대로 보낸다.
   // 첫 저장 뒤에는 새로고침해도 이어 쓸 수 있게 주소를 바꾼다.
+  const unsaved = useRef<Graph | null>(null) // 1.3.2 점검: 0.5초 안에 화면을 떠나도 마지막 수정을 잃지 않게
+  useEffect(() => () => { if (unsaved.current && !removed.current && !finishing.current) void repo.save(unsaved.current) }, [])
   useEffect(() => {
     if (!graph || !dirty.current) return
-    setSave('saving')
+    setSave('saving'); unsaved.current = graph
     const t = setTimeout(() => {
       queue.current = queue.current.then(async () => {
         if (removed.current || finishing.current) return
         const ok = await repo.save(graph)
-        setSave(ok ? 'saved' : 'error')
+        if (ok && unsaved.current === graph) unsaved.current = null
+        setSave(ok ? (repo.remote && wasPending() ? 'pending' : 'saved') : 'error')
         if (ok) setSavedAt(new Date().toTimeString().slice(0, 5))
         if (ok && !persisted.current) {
           persisted.current = true
@@ -225,6 +236,7 @@ export default function GraphEditor() {
     setGraph((g) => g && { ...g, ...(typeof patch === 'function' ? patch(g) : patch), updatedAt: new Date().toISOString() })
   }
   const removeEntry = (entryId: string) => {
+    removePhoto(entryId) // 1.3.2 점검: 순간을 지우면 기기의 사진도
     const index = graph.entries.findIndex((e) => e.id === entryId)
     if (index < 0) return false
     setUndo({ entry: graph.entries[index], index })
@@ -277,6 +289,8 @@ export default function GraphEditor() {
           <p key={save} className={`save-badge is-${save}`} role="status">
             {save === 'saved'
               ? `✓ ${where}에 저장${savedAt ? ` · ${savedAt}` : ''}`
+              : save === 'pending'
+                ? '⏳ 이 기기에 임시 저장 · 연결되면 내 계정에 올려요'
               : save === 'saving'
                 ? '저장하는 중…'
                 : save === 'error'
@@ -335,9 +349,9 @@ export default function GraphEditor() {
       {/* 끝까지 그리지 않아도 괜찮다: 나중에 이어 그리거나, 이 그래프를 지운다 */}
       <dialog ref={quitRef} className="dialog quit-dialog" aria-labelledby="quit-title">
         <h2 id="quit-title" className="card-title">오늘은 여기까지 할까요?</h2>
-        <p className="muted">적은 내용은 {where}에 저장돼 있어요. 언제든 첫 화면이나 기록 모아보기에서 이어 그릴 수 있어요.</p>
+        <p className="muted">{save === 'error' ? '아직 저장되지 않은 내용이 있어요. 연결을 확인하고 잠시 뒤 다시 적으면 저장돼요.' : save === 'pending' ? '인터넷이 끊겨 이 기기에 임시로 두었어요. 연결되면 저절로 내 계정에 올라가요 (다른 기기에서는 아직 안 보여요).' : save === 'saving' ? '저장하는 중이에요… 잠시만요.' : `적은 내용은 ${where}에 저장돼 있어요. 언제든 첫 화면이나 기록 모아보기에서 이어 그릴 수 있어요.`}</p>
         <div className="quit-actions">
-          <button type="button" className="btn btn-primary" onClick={() => navigate('/')}>나중에 이어 그리기</button>
+          <button type="button" className="btn btn-primary" onClick={async () => { await queue.current; navigate('/') }}>나중에 이어 그리기</button>
           <button
             type="button"
             className="btn btn-ghost danger"
@@ -345,7 +359,7 @@ export default function GraphEditor() {
               if (!await confirmDialog('이 그래프를 지울까요? 적은 순간과 마음이 모두 지워지고 되돌릴 수 없어요.')) return
               removed.current = true
               await queue.current
-              await repo.remove(graph.id)
+              if (!(await repo.remove(graph.id))) { removed.current = false; window.alert('지우지 못했어요. 연결을 확인하고 다시 해 주세요.'); return }
               navigate('/my')
             }}
           >
@@ -402,6 +416,13 @@ function StepTime({ graph, update, group, onDone }: { graph: Graph; update: Upda
     })
   }
   const ok = rangeValid(graph)
+  /** 1.3.2: 제목 제안 — 기간 · 첫 순간 · 지금의 나 단어로 */
+  const suggestTitle = () => {
+    const first = [...graph.entries].sort((a, b) => a.timePoint - b.timePoint)[0]?.title.trim()
+    const word = graph.currentReflection.word.trim()
+    const pool = [word && `${word}, 나의 이야기`, first && `${first}부터 지금까지`, `${rangeLabel(graph.timeScale, graph.startPoint, graph.currentPoint)}의 나`].filter(Boolean) as string[]
+    return pool[Math.floor(Math.random() * pool.length)].slice(0, 40)
+  }
 
   const nameField = (
       <label className="field">
@@ -413,6 +434,7 @@ function StepTime({ graph, update, group, onDone }: { graph: Graph; update: Upda
           onChange={(e) => update({ title: e.target.value })}
         />
         <small className="muted">비워 두면 ‘나의 작은 인생 이야기’로 불러요.</small>
+        {!graph.title.trim() && graph.entries.length + (graph.currentReflection.word ? 1 : 0) > 0 && <button type="button" className="btn btn-text btn-sm title-suggest" onClick={() => update({ title: suggestTitle() })}>✦ 제목 제안</button>}
       </label>
   )
   const timeField = (<>
@@ -630,10 +652,6 @@ function TimePreview({ graph, group }: { graph: Graph; group?: Group | null }) {
 }
 
 /** 긴 글 칸(1000자): 거의 다 찼을 때만 글자 수를 보여 준다 (평소에는 조용히) */
-function NearLimit({ n, max = 1000 }: { n: number; max?: number }) {
-  return n >= max * 0.8 ? <small className="muted field-count">{n}/{max}</small> : null
-}
-
 function NumberField({ label, value, min, max, unit, onChange }: {
   label: string; value: number; min: number; max: number; /** 칸 안 오른쪽에 붙는 단위 (살 · 년) */ unit?: string; onChange: (v: number) => void
 }) {
@@ -800,7 +818,14 @@ function StepMoments({ graph, update, removeEntry, onPlaced, past }: {
       <aside className="card graph-card">
         <div className="graph-card-head">
           <p className="eyebrow en">MY LINE, SO FAR</p>
+          {/* 1.3.2: 선 모양 — 마음은 곡선만이 아니니까. 그래프마다 기억하고 결과 · 카드 · 나눈 선까지 같은 모양 */}
+          <div className="segmented shape-pick" role="radiogroup" aria-label="선 모양">
+            {LINE_SHAPES.map(([k, label]) => (
+              <label key={k} className="seg" title={SHAPE_SAY[k]}><input type="radio" name="line-shape" checked={(graph.lineShape ?? 'curve') === k} onChange={() => update({ lineShape: k })} /><span>{label}</span></label>
+            ))}
+          </div>
         </div>
+        {graph.lineShape === 'mixed' && <p className="hint shape-hint">순간을 열어 ‘여기서부터 어떤 선’ 을 골라요. 안 고른 순간은 부드럽게 이어져요.</p>}
         {/* 빈 그래프에는 그래프 안 안내(‘빈 곳을 눌러…’)만, 순간이 생기면 고치는 법만 — 같은 안내를 두 번 하지 않게 */}
         {graph.entries.length > 0 && (
           <p className="hint">
@@ -889,7 +914,7 @@ function StepMoments({ graph, update, removeEntry, onPlaced, past }: {
             isNew={fresh.current?.id === entry.id}
             onChange={(p) => patch(entry.id, p)}
             onClose={() => close()}
-            onDismiss={() => close(true)}
+            onDismiss={() => { if (!entry.title.trim()) removePhoto(entry.id); close(true) }} // 1.3.2: 이름도 없는 새 순간을 닫을 때만 사진도 같이 지운다
             onDelete={() => {
               fresh.current = null
               setOpenId(null)
@@ -936,10 +961,20 @@ function EntryForm({ entry: d, graph, isNew, onChange, onClose, onDismiss, onDel
 }) {
   const set = onChange
   const labs = useLabs('graph')
-  const custom = d.emotionLabel && !EMOTIONS.includes(d.emotionLabel) ? d.emotionLabel : ''
+  // 1.3.2: 모임의 마음 단어가 먼저, 기본 12개, ‘더 많은 감정’ 은 펼쳐서
+  const groupWords = graph.prompts?.words ?? []
+  // 1.3.2: 최근에 쓴 감정(다른 순간에서, 최신순 3개)이 맨 앞 → 모임 단어 → 기본 12개
+  const recent = [...graph.entries].filter((e) => e.id !== d.id && e.emotionLabel).reverse().map((e) => e.emotionLabel).filter((w, i, a) => a.indexOf(w) === i).slice(0, 3)
+  const chips = [...recent, ...groupWords, ...EMOTIONS].filter((w, i, a) => a.indexOf(w) === i)
+  const moreChips = EMOTIONS_MORE.filter((w) => !chips.includes(w))
+  const custom = d.emotionLabel && !chips.includes(d.emotionLabel) && !moreChips.includes(d.emotionLabel) ? d.emotionLabel : ''
   const timePoint = clamp(d.timePoint, graph.startPoint, graph.currentPoint)
+  const prev = [...graph.entries].filter((e) => e.id !== d.id).sort((a, b) => b.timePoint - a.timePoint)[0] // 1.3.2: 이전 순간
   // 모바일 · 태블릿(/m): 한 화면에 한 질문씩 넘기며 적는다. PC 는 한 장에 모두.
-  const paged = isMobile()
+  // 1.3.2: PC 에서도 단계별로 (칸이 많아져서). 휴대폰은 전처럼 — 자판 때문에 자동 포커스만 다르게
+  const mobile = isMobile()
+  const paged = true
+  const PAGE_NAMES = ['이름', '언제', '마음 높이', '감정', '설명']
   const [page, setPage] = useState(0)
 
   const sections = [
@@ -950,15 +985,31 @@ function EntryForm({ entry: d, graph, isNew, onChange, onClose, onDismiss, onDel
           value={d.title}
           maxLength={40}
           // 이미 적은 순간을 다시 열 때는 폰 자판이 화면을 가리지 않게 바로 입력칸으로 가지 않는다
-          autoFocus={isNew || !paged}
-          data-autofocus={isNew || !paged ? '' : undefined}
+          autoFocus={isNew || !mobile}
+          data-autofocus={isNew || !mobile ? '' : undefined}
           placeholder="예) 새로운 친구를 만났던 날"
           onChange={(e) => set({ title: e.target.value })}
         />
       </label>
+      {/* 1.3.2: 바로 앞 순간의 마음 · 감정 · 때를 그대로 가져오기 (비슷한 순간을 이어 적을 때) */}
+      {isNew && prev && (
+        <button type="button" className="btn btn-text btn-sm entry-copy-prev" onClick={() => set({ emotionScore: prev.emotionScore, emotionLabel: prev.emotionLabel, timePoint: prev.timePoint })}>‘{prev.title || '이름 없는 순간'}’ 처럼 (마음 {signed(prev.emotionScore)}{prev.emotionLabel ? ` · ${prev.emotionLabel}` : ''})</button>
+      )}
+      <EntryPhoto entryId={d.id} edit />
     </>,
     <>
       <WhenField scale={graph.timeScale} value={timePoint} min={graph.startPoint} max={graph.currentPoint} onChange={(v) => set({ timePoint: v })} />
+      {graph.lineShape === 'mixed' && (
+        <fieldset className="field">
+          <legend className="field-label">여기서부터 어떤 선 <em>(다음 순간까지)</em></legend>
+          <div className="segmented">
+            {LINE_SHAPES.slice(0, 3).map(([k, label]) => (
+              <label key={k} className="seg"><input type="radio" name="seg-shape" checked={(d.shapeFrom ?? 'curve') === k} onChange={() => set({ shapeFrom: k as SegShape })} /><span>{label}</span></label>
+            ))}
+          </div>
+          <small className="muted">{SHAPE_SAY[(d.shapeFrom ?? 'curve') as LineShape]}</small>
+        </fieldset>
+      )}
     </>,
     <>
       <div className="field">
@@ -994,7 +1045,7 @@ function EntryForm({ entry: d, graph, isNew, onChange, onClose, onDismiss, onDel
       <fieldset className="field">
         <legend className="field-label">그때 느꼈던 감정 <em>(선택)</em></legend>
         <div className="chips">
-          {EMOTIONS.map((em) => (
+          {chips.map((em) => (
             <button
               key={em}
               type="button"
@@ -1006,6 +1057,12 @@ function EntryForm({ entry: d, graph, isNew, onChange, onClose, onDismiss, onDel
             </button>
           ))}
         </div>
+        <details className="word-more" open={moreChips.includes(d.emotionLabel) || undefined}>
+          <summary>더 많은 감정</summary>
+          <div className="chips">
+            {moreChips.map((em) => <button key={em} type="button" className="chip" aria-pressed={d.emotionLabel === em} onClick={() => set({ emotionLabel: d.emotionLabel === em ? '' : em })}>{em}</button>)}
+          </div>
+        </details>
         {EMOTION_NOTES[d.emotionLabel] && (
           <p key={d.emotionLabel} className="emotion-note" aria-live="polite">
             <strong>{d.emotionLabel}</strong> — {EMOTION_NOTES[d.emotionLabel]}
@@ -1023,7 +1080,7 @@ function EntryForm({ entry: d, graph, isNew, onChange, onClose, onDismiss, onDel
     </>,
     <>
       <label className="field">
-        <span className="field-label">짧은 설명 <em>(선택)</em> <small className="muted">{d.description.length}/300</small></span>
+        <span className="field-label">짧은 설명 <em>(선택)</em></span>
         <textarea
           rows={3}
           maxLength={300}
@@ -1031,6 +1088,7 @@ function EntryForm({ entry: d, graph, isNew, onChange, onClose, onDismiss, onDel
           placeholder="생각나는 만큼만 적어도 괜찮아요. 자세히 적지 않아도 돼요."
           onChange={(e) => set({ description: e.target.value })}
         />
+        <NearLimit n={d.description.length} max={300} />
       </label>
       <label className="check">
         <input type="checkbox" checked={d.showOnGraph} onChange={(e) => set({ showOnGraph: e.target.checked })} />
@@ -1045,6 +1103,15 @@ function EntryForm({ entry: d, graph, isNew, onChange, onClose, onDismiss, onDel
     </>
   ]
   const last = !paged || page === sections.length - 1
+  // 1.3.2 점검: 단계를 넘기면 그 단계의 첫 입력 칸으로 (처음 열릴 때는 제목 · 자판 규칙을 그대로 둔다)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const prevPage = useRef(page)
+  useEffect(() => {
+    if (!paged || prevPage.current === page) return
+    prevPage.current = page
+    const el = pageRef.current?.querySelector<HTMLElement>('input:not([type=hidden]):not([type=file]), textarea, select, [role=radio][tabindex="0"], button.shape-pick-btn, button')
+    el?.focus({ preventScroll: true })
+  }, [page, paged])
 
   return (
     <form
@@ -1057,8 +1124,8 @@ function EntryForm({ entry: d, graph, isNew, onChange, onClose, onDismiss, onDel
     >
       <div className="entry-form-head">
         {/* 폰에서 이미 적은 순간을 열 때는 제목에 머문다 (자판 · ✕ 테두리가 먼저 뜨지 않게) */}
-        <h2 id="entry-dialog-title" className="card-title" tabIndex={-1} autoFocus={paged && !isNew}>{isNew ? '이 순간에 이름을 붙여요' : '이 순간 다시 보기'}</h2>
-        <small className="muted">적는 대로 저장돼요</small>
+        <h2 id="entry-dialog-title" className="card-title" tabIndex={-1} autoFocus={mobile && !isNew}>{isNew ? '이 순간에 이름을 붙여요' : '이 순간 다시 보기'}</h2>
+        <small className="muted">적는 대로 저장돼요{!mobile && <> · {page + 1} / {sections.length} · Enter 로 다음</>}</small>
         {/* 모바일 · 태블릿: 이미 적은 순간은 위쪽에서 지운다 (아래는 이전 · 다음만) */}
         {paged && !isNew && <button type="button" className="btn btn-text btn-sm danger entry-delete" onClick={onDelete}>지우기</button>}
         {/* 그냥 닫기: 적은 것은 그대로 남고, 아무것도 적지 않은 새 순간은 조용히 빠진다 */}
@@ -1070,12 +1137,12 @@ function EntryForm({ entry: d, graph, isNew, onChange, onClose, onDismiss, onDel
         <ol className="entry-pages" aria-label={`${sections.length}개 중 ${page + 1}번째 질문`}>
           {sections.map((_, i) => (
             <li key={i} className={i === page ? 'is-on' : i < page ? 'is-done' : undefined}>
-              <button type="button" onClick={() => setPage(i)} aria-label={`${i + 1}번째 질문`} />
+              <button type="button" onClick={() => setPage(i)} aria-label={`${i + 1}번째 질문 · ${PAGE_NAMES[i]}`}><span>{i + 1} {PAGE_NAMES[i]}</span></button>
             </li>
           ))}
         </ol>
       )}
-      {paged ? <div key={page} className="entry-page">{sections[page]}</div> : sections.map((s, i) => <div key={i} className="form-section entry-section">{s}</div>)}
+      {paged ? <div key={page} ref={pageRef} className="entry-page">{sections[page]}</div> : sections.map((s, i) => <div key={i} className="form-section entry-section">{s}</div>)}
       <div className="form-actions">
         {paged && page > 0 && <button type="button" className="btn btn-ghost" onClick={() => setPage(page - 1)}>이전</button>}
         {last
@@ -1416,7 +1483,7 @@ function StepNow({ graph, update, onFinish }: { graph: Graph; update: Update; on
             <details className="word-more">
               <summary>막막하면 단어 카드에서 고르기</summary>
               <span className="chips word-cards" role="group" aria-label="단어 카드에서 고르기">
-                {WORD_CARDS.map((w) => (
+                {[...(graph.prompts?.words ?? []), ...WORD_CARDS].filter((w, i, a) => a.indexOf(w) === i).map((w) => (
                   <button key={w} type="button" className="chip" aria-pressed={r.word === w} onClick={(e) => { e.preventDefault(); set('word', r.word === w ? '' : w) }}>{w}</button>
                 ))}
               </span>

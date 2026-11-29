@@ -35,6 +35,11 @@ import AdminPage from './pages/AdminPage'
 import Board from './pages/Board'
 import Join from './pages/Join'
 import Worksheet from './pages/Worksheet'
+import Transcribe from './pages/Transcribe'
+import Compare from './pages/Compare'
+import { remindLetters, remindTick } from './remind'
+import { localRepo } from './store'
+import { remoteRepo } from './api'
 import OrgHome, { OrgDetail, OrgInvite } from './pages/OrgReport'
 import Contact from './pages/Contact'
 import { useLabs } from './labs'
@@ -46,7 +51,7 @@ import { Md } from './md'
 
 export default function App() {
   const { pathname, search, hash } = useLocation()
-  const { user, ready, setUser } = useAuth()
+  const { user, ready, down, setUser } = useAuth()
   const navigate = useNavigate()
   const mobile = isMobile()
   useRouteMeta(pathname)
@@ -56,6 +61,19 @@ export default function App() {
     if (pathname === '/' && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth' })
     else window.scrollTo(0, 0)
   }, [pathname, hash])
+
+  // 1.3.2: 글 칸에서 Ctrl/⌘+Enter 로 올리기 (어느 폼이든) · 한 달에 한 번 알림은 켠 사람만
+  useEffect(() => {
+    remindTick()
+    if (ready) (user ? remoteRepo : localRepo).list().then(remindLetters, () => {}) // 1.3.2: 편지 열리는 날
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return
+      const t = e.target
+      if (t instanceof HTMLTextAreaElement && t.form) { e.preventDefault(); t.form.requestSubmit() }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [ready, user])
 
   // 화면 전환 효과를 모든 안쪽 링크에 (PageLink 만이 아니라 Link · 글 속 링크까지). 같은 사이트 안의 보통 클릭만 — 새 탭 · 다운로드 · 다른 틀(PC ↔ 휴대폰) · 움직임 줄이기 · 조용한 시간은 그대로
   useEffect(() => {
@@ -79,7 +97,7 @@ export default function App() {
   }, [navigate, mobile])
 
   const logout = async () => {
-    await api.logout().catch(() => {})
+    try { await api.logout() } catch { window.alert('로그아웃하지 못했어요. 연결을 확인하고 다시 눌러 주세요.'); return } // 1.3.2 점검: 공용 PC 에서 세션이 남지 않게
     setUser(null)
     navigate('/')
   }
@@ -89,6 +107,7 @@ export default function App() {
       <a className="skip-link" href="#main">본문으로 건너뛰기</a>
       {!pathname.startsWith('/admin') && <NoticePopup />}
       {!pathname.startsWith('/admin') && <MaintenanceBanner />}
+      {down && <p className="maint-banner is-soon" role="alert"><strong>서버에 연결하지 못했어요</strong> · 지금 그리는 것은 이 기기에만 저장돼요. <button type="button" className="btn btn-text btn-sm" onClick={() => location.reload()}>다시 연결</button></p>}
       <OfflineBanner />
       {/* 글을 쓰는 동안에는 가리지 않게 */}
       {!pathname.startsWith('/admin') && !/^\/graph\/(new|[^/]+\/edit)|\/present$/.test(pathname) && <AdminAlert />}
@@ -145,6 +164,7 @@ export default function App() {
             <Route path="/review/:year?" element={<YearReview />} />
             <Route path="/my" element={<MyGraphs />} />
             <Route path="/my/book" element={<MyBook />} />
+            <Route path="/my/compare" element={<Compare />} />
             <Route path="/share" element={<Share />} />
             <Route path="/s/:code" element={<SharedLink />} />
             <Route path="/groups/:id" element={<GroupPage />} />
@@ -165,6 +185,7 @@ export default function App() {
             <Route path="/groups/:id/live" element={<Live />} />
             <Route path="/board" element={<Board />} />
             <Route path="/worksheet" element={<Worksheet />} />
+            <Route path="/worksheet/type" element={<Transcribe />} />
             <Route path="/org" element={<OrgHome />} />
             <Route path="/org/:id" element={<OrgDetail />} />
             <Route path="/credits" element={<Credits />} />
@@ -296,7 +317,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean
 
 function NotFound() {
   return (
-    <section className="container page empty-state">
+    <section className="container page empty-state lost">
       <EmptyDoodle />
       <h1>길을 잠시 잃었어요</h1>
       <p className="muted">찾으려던 페이지가 없어요. 처음으로 돌아가 천천히 다시 시작해 봐요.</p>
@@ -330,7 +351,7 @@ function TermsPrompt({ onLogout }: { onLogout: () => void }) {
       <p className="muted small"><Link to="/terms" target="_blank">이용약관</Link> · <Link to="/privacy" target="_blank">개인정보 처리방침</Link> 전문은 새 창으로 열려요.</p>
       <label className="check agree"><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} /> 바뀐 이용약관과 개인정보 처리방침을 읽었고 동의해요</label>
       <div className="form-actions">
-        <button type="button" className="btn btn-primary" disabled={!ok} onClick={() => api.agreeTerms().then(() => { ref.current?.close(); setT(null) }, () => {})}>동의하고 계속하기</button>
+        <button type="button" className="btn btn-primary" disabled={!ok} onClick={() => api.agreeTerms().then(() => { ref.current?.close(); setT(null) }, (e) => window.alert(e instanceof Error ? e.message : '동의를 저장하지 못했어요. 잠시 뒤 다시 눌러 주세요.'))}>동의하고 계속하기</button>
         <button type="button" className="btn btn-text" onClick={() => { ref.current?.close(); onLogout() }}>동의하지 않고 로그아웃</button>
       </div>
       <p className="muted small">동의하지 않으면 ‘기록 모아보기 → 계정 지우기’ 로 탈퇴할 수 있어요.</p>
@@ -340,11 +361,20 @@ function TermsPrompt({ onLogout }: { onLogout: () => void }) {
 
 /** 점검 중이면 화면 맨 위에 (보기는 되고 저장은 잠시 멈춤) */
 function MaintenanceBanner() {
-  const [m, setM] = useState<{ message: string } | null>(null)
+  const [m, setM] = useState<{ message: string; soon?: string } | null>(null)
+  const [now, setNow] = useState(Date.now())
   useEffect(() => {
-    siteConfig().then((c) => setM(c.maintenance ?? null))
+    siteConfig().then((c) => setM(c.maintenance ?? (c.maintenanceSoon ? { message: c.maintenanceSoon.message, soon: c.maintenanceSoon.from } : null)))
+    const t = setInterval(() => setNow(Date.now()), 60_000) // 남은 분이 멈춰 있지 않게
+    return () => clearInterval(t)
   }, [])
   if (!m) return null
+  if (m.soon) { // 1.3.2: 예약 점검 — 한 시간 안에 시작하면 미리 띠 (적던 것은 저장해 두세요)
+    const left = Date.parse(m.soon) - now
+    if (left <= 0) return <p className="maint-banner" role="status"><strong>점검이 시작됐어요</strong>{m.message && <> · {m.message}</>}<span> 지금은 보기만 할 수 있고, 적은 것은 저장되지 않아요.</span></p>
+    const min = Math.max(1, Math.round(left / 60_000))
+    return <p className="maint-banner is-soon" role="status"><strong>{min}분 뒤 점검이 시작돼요</strong>{m.message && <> · {m.message}</>}<span> 적던 것은 미리 저장해 두세요.</span></p>
+  }
   return (
     <p className="maint-banner" role="status">
       <strong>점검 중이에요</strong>{m.message && <> · {m.message}</>}<span> 지금은 보기만 할 수 있고, 적은 것은 저장되지 않아요.</span>
@@ -357,7 +387,7 @@ function MaintenanceBanner() {
  * 푸터 (1.3.0 · A안): 종이 한 장에 네 칸 — 로고 · 한 줄 / 그리기 / 함께 / 정보, 아래에 © 와 작은 링크.
  * 하틸리티 메인 푸터와 같은 짜임새, 결(종이 · 고운바탕 · 손글씨 로고 · 마스킹테이프 · 점선)은 그려봄 것.
  */
-const HATILITY_URL = 'https://github.com/hatility'
+const HATILITY_URL = 'https://hatility.hyidc.co.kr/' // 하틸리티 메인 홈페이지 (1.4.0 — 전에는 깃허브)
 function SiteFooter() {
   const { user } = useAuth()
   const labsGroup = useLabs('group')

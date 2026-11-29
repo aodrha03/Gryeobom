@@ -2,6 +2,7 @@ import EmptyDoodle from '../components/EmptyDoodle'
 import { confirmDialog } from '../components/confirm'
 import { useNewAnswers } from './Contact'
 import { useEffect, useState, type CSSProperties } from 'react'
+import ErrNote from '../components/ErrNote'
 import { Link } from 'react-router'
 import { useNavigate } from '../nav'
 import { api, remoteRepo, type Answer, type ReceivedCheer } from '../api'
@@ -71,7 +72,7 @@ export default function MyGraphs() {
           <h1 className="page-title">기록 모아보기</h1>
           <p className="muted">내가 그린 선들이, 나의 이야기가 되는 곳.</p>
         </div>
-        {graphs && graphs.length > 0 && <Link to="/graph/new" className="btn btn-primary">새 그래프 그리기</Link>}
+        {graphs && graphs.length > 0 && <span className="page-head-actions">{graphs.length > 1 && <Link to="/my/compare" className="btn btn-ghost">두 장 나란히</Link>}<Link to="/graph/new" className="btn btn-primary">새 그래프 그리기</Link></span>}
       </header>
 
       <NewAnswers />
@@ -89,7 +90,7 @@ export default function MyGraphs() {
           <span className="muted small">남긴 한 줄과 마음 색, 선 위의 순간들을 한 장으로 ›</span>
         </Link>
       )}
-      {err && <p className="alert" role="alert">{err}</p>}
+      <ErrNote err={err} onRetry={load} />
 
       {graphs === null ? (
         <p className="muted serif is-loading">불러오는 중이에요…</p>
@@ -304,7 +305,7 @@ function DeleteAccount() {
           <input value={name} maxLength={20} onChange={(e) => setName(e.target.value)} required />
         </label>
         <BirthField id="del-birth" value={birth} onChange={setBirth} />
-        {err && <p className="alert" role="alert">{err}</p>}
+        <ErrNote err={err} />
         <button type="submit" className="btn btn-text danger">계정과 모든 기록 지우기</button>
       </form>
     </details>

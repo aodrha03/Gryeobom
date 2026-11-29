@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { isQuietHour, seasonOf } from './content.ts'
 import { boardCfg } from './boardFrame'
+import { api } from './api.ts'
 
 export type Theme = 'auto' | 'light' | 'dark'
 export type TextSize = 'sm' | 'md' | 'lg'
@@ -63,6 +64,15 @@ export function saveView(v: View) {
     const t = d.startViewTransition(() => applyView(v)) as { finished?: Promise<void> }
     t.finished?.finally(() => document.documentElement.classList.remove('vt-theme'))
   } else applyView(v)
+  window.dispatchEvent(new Event('geuryeobom:view'))
+  // 1.3.2: 로그인했으면 계정에도 (다른 기기에서 로그인하면 따라온다). 못 보내도 이 기기에는 적용됨
+  if (document.documentElement.dataset.user === '1') api.saveView({ ...v }).catch(() => {})
+}
+/** 계정에 저장된 보기 설정을 이 기기 것 위에 덮어 쓴다 (로그인 직후 · 처음 열 때) */
+export function adoptRemoteView(remote: Partial<Record<keyof View, unknown>> | null | undefined) {
+  if (!remote || !Object.keys(remote).length) return
+  try { localStorage.setItem(KEY, JSON.stringify({ ...loadView(), ...remote })) } catch { /* 저장이 막혀도 이번 화면에는 적용 */ }
+  applyView(loadView())
   window.dispatchEvent(new Event('geuryeobom:view'))
 }
 

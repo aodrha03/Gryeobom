@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router'
+import { adoptRemoteView } from '../view'
 import { useNavigate } from '../nav'
 import { ApiError, api } from '../api'
 import { useAuth } from '../auth'
@@ -38,7 +39,7 @@ export function BirthField({ value, onChange, id = 'birth' }: { value: string; o
 
 export default function Login() {
   const [mode, setMode] = useState<'login' | 'signup'>('login')
-  const [form, setForm] = useState({ name: '', birth: '', nickname: '', remember: false, agree: false, age14: false })
+  const [form, setForm] = useState({ name: '', birth: '', nickname: '', remember: false, keep: 0, agree: false, age14: false })
   const [err, setErr] = useState('')
   const [dup, setDup] = useState(false) // 같은 이름 · 생일 계정이 이미 있음
   const [busy, setBusy] = useState(false)
@@ -58,6 +59,7 @@ export default function Login() {
     setErr('')
     try {
       const u = mode === 'login' ? await api.login(form) : await api.signup(form)
+      if (mode === 'login') api.meFull().then((r) => adoptRemoteView(r.view)).catch(() => {}) // 1.3.2 점검: 다른 기기에서 저장한 보기 설정
       setUser(u)
       navigate(next)
     } catch (e) {
@@ -123,12 +125,14 @@ export default function Login() {
             <span>저는 만 14세 이상이에요.</span>
           </label>
         )}
-        <label className="check">
-          <input type="checkbox" checked={form.remember} onChange={(e) => set({ remember: e.target.checked })} />
-          <span>
-            로그인 유지 <small className="muted">· 공용 PC에서는 꺼 두세요</small>
+        <div className="keep-row" role="group" aria-label="로그인 유지">
+          <span className="field-label">로그인 유지 <small className="muted">· 공용 PC에서는 ‘끄기’</small></span>
+          <span className="seg-group">
+            {([[0, '끄기'], [7, '7일'], [30, '30일']] as const).map(([d, l]) => (
+              <label key={d} className="seg"><input type="radio" name="keep" checked={form.keep === d} onChange={() => set({ keep: d, remember: d > 0 })} /><span>{l}</span></label>
+            ))}
           </span>
-        </label>
+        </div>
         {err && (
           <p className="alert" role="alert">
             {err}

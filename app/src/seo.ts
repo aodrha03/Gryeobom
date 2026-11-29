@@ -17,6 +17,13 @@ export const PAGE_META: Record<string, { title: string; desc: string }> = {
   '/contact': { title: '문의하기 · 그려봄', desc: '그려봄 이용 · 기관 도입 · 개인정보 요청 문의.' },
   '/worksheet': { title: '종이 활동지 · 인생 그래프 A4 활동지 인쇄', desc: '기기 없이 교실에서 먼저 그려 보는 인생 그래프 종이 활동지(A4). 나중에 그려봄에 옮겨 적어요.' },
 }
+/** 검색에 내보내지 않는 화면의 탭 이름 (1.3.2). 앞부분이 맞으면 쓰고, 사이트맵에는 들어가지 않는다 */
+const PRIVATE_TITLES: [string, string][] = [
+  ['/login', '로그인'], ['/my/compare', '두 장 나란히'], ['/worksheet/type', '종이 활동지 옮겨 적기'], ['/graph/new', '새 그래프 그리기'], ['/graph/', '내 그래프'], ['/my/book', '기록 책'], ['/my', '기록 모아보기'], ['/me/overview', '내 흐름'], ['/me', '나'],
+  ['/lines', '오늘의 한 줄 모아보기'], ['/words', '마음 서랍'], ['/letters', '편지함'], ['/inbox', '소식함'], ['/review', '한 해 돌아보기'],
+  ['/groups/', '모임'], ['/join/', '모임 참여'], ['/s/', '나눈 그래프'], ['/org-invite/', '담당자 초대'], ['/org/', '동아리 리포트'], ['/org', '동아리'], ['/admin', '관리자'], ['/board', '사이트 지도 보드'],
+]
+const privateTitle = (p: string) => { const hit = PRIVATE_TITLES.find(([k]) => (k.endsWith('/') ? p.startsWith(k) : p === k)); return hit ? `${hit[1]} · 그려봄` : '그려봄' }
 /** 검색에 내보낼 공개 화면 (사이트맵 · 미리 그리기 순서) */
 export const PUBLIC_PAGES = Object.keys(PAGE_META)
 
@@ -35,7 +42,7 @@ export function useRouteMeta(pathname: string) {
   useEffect(() => {
     const p = (pathname.replace(/^\/m(?=\/|$)/, '') || '/').replace(/(.)\/$/, '$1')
     const m = PAGE_META[p]
-    const title = m?.title ?? '그려봄'
+    const title = m?.title ?? privateTitle(p)
     if (!document.title.replace(/^\[개발\] /, '').replace(/^\(\d+\) /, '').startsWith(title)) document.title = title
     const desc = m?.desc ?? PAGE_META['/'].desc
     setMeta('meta[name="description"]', () => meta('description'), desc)

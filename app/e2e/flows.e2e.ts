@@ -17,6 +17,8 @@ test('로그인 없이 그래프를 그리고 결과를 본다', async ({ page }
   await page.getByRole('button', { name: '다음 단계 ›' }).click()
   await page.getByRole('button', { name: '+ 순간 적기' }).click()
   await page.getByPlaceholder('예) 새로운 친구를 만났던 날').fill('처음 무대에 선 날')
+  // 1.3.2: 순간 창은 PC 에서도 다섯 단계 — 이름 · 언제 · 마음 높이 · 감정 · 설명 (Enter 로 다음)
+  for (let i = 0; i < 4; i++) await page.locator('form.entry-form').getByRole('button', { name: '다음', exact: true }).click()
   await page.getByRole('button', { name: '이 순간 담기' }).click()
   await expect(page.locator('.entry-list')).toContainText('처음 무대에 선 날')
   await page.getByRole('button', { name: '다음 단계 ›' }).click()
@@ -65,6 +67,30 @@ test('선 하나 활동에서 고른 틀로 그리기가 열린다', async ({ pa
   await page.getByRole('tab', { name: /짧은 활동/ }).click()
   await page.getByRole('link', { name: '이 틀로 그리기' }).click()
   await expect(page).toHaveURL(/\/graph\/new\?tpl=week/)
+})
+
+test('동아리를 등록하고 내 모임을 묶으면 리포트에 보인다', async ({ page }) => {
+  await signup(page, `담당자${uniq()}`, '19850505', '담당쌤')
+  await page.getByRole('button', { name: '시작하기' }).click()
+  await expect(page).toHaveURL(/\/my/)
+  await page.goto('/share')
+  await page.getByPlaceholder('예) 수요일 마음 모임').fill('동아리 시험 모임')
+  await page.getByRole('button', { name: '만들기', exact: true }).click()
+  await expect(page).toHaveURL(/\/groups\//)
+  await page.goto('/org')
+  const boxes = page.locator('.org-register .check:not(.check-all) input[type=checkbox]')
+  await expect(boxes).toHaveCount(6) // 1.3.1: 등록 전 확인 6줄
+  await page.locator('.org-register .check-all input').check() // 1.3.2: ‘모두 확인했어요’ 한 번에
+  for (const box of await boxes.all()) await expect(box).toBeChecked()
+  await page.getByLabel('동아리 이름').fill('시험 수련관')
+  await page.getByRole('button', { name: '등록하기' }).click()
+  await expect(page).toHaveURL(/\/org\/[^/]+$/)
+  await expect(page.getByRole('heading', { name: '시험 수련관' })).toBeVisible()
+  await page.getByRole('tab', { name: /^모임/ }).click()
+  await page.getByRole('button', { name: '+ 동아리 시험 모임' }).click()
+  await expect(page.locator('.org-code strong')).toHaveText(/^[A-Z0-9]{6}$/) // 모임장에게 알려 줄 연결 코드
+  await page.getByRole('tab', { name: '리포트' }).click()
+  await expect(page.locator('.org-page')).toContainText('동아리 시험 모임')
 })
 
 test.describe('모바일', () => {

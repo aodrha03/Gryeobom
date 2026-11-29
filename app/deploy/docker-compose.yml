@@ -41,6 +41,8 @@ services:
       DEV_URL: "${DEV_URL:-}"
       SERVICE_OPERATOR: "${SERVICE_OPERATOR:-}"
       PRIVACY_CONTACT: "${PRIVACY_CONTACT:-}"
+      TERMS_URL: "${TERMS_URL:-}"
+      PRIVACY_URL: "${PRIVACY_URL:-}"
       # 자동 백업: 한 시간에 하나, 168개(7일)까지 — 이 폴더의 backups 에 쌓인다
       BACKUP_KEEP: "${BACKUP_KEEP:-168}"
     # 로그가 디스크를 채우지 않게 (10MB × 3개까지만)

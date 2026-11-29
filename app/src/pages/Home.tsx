@@ -3,6 +3,8 @@ import { confirmDialog } from '../components/confirm'
 import { firstTime, seasonChanged } from '../components/once'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Link } from 'react-router'
+import { useNavigate } from '../nav'
+import { ONE_LINE } from './Activities'
 import { api, type Answer, type GroupSummary } from '../api'
 import { useAuth, useRepo } from '../auth'
 import { MOOD_COLORS, greeting, isQuietHour, lineColorOf, moodOf, todayQuestion } from '../content'
@@ -86,7 +88,7 @@ export default function Home() {
             <Link to="/graph/new" className="btn btn-primary btn-lg">나의 그래프 그리기</Link>
             <Link to="/#intro" className="btn btn-ghost btn-lg">프로그램 알아보기</Link>
           </div>
-          <p className="hero-example-row"><Link to="/welcome" className="hero-example">처음이라면 1분 투어</Link><span className="hero-example-dot" aria-hidden="true">·</span><Link to="/example" className="hero-example">예시 그래프 먼저 보기</Link></p>
+          <p className="hero-example-row"><Link to="/graph/new?tpl=week" className="hero-example hero-week">10분 · 이번 주 한 선 바로 그리기</Link><span className="hero-example-dot" aria-hidden="true">·</span><Link to="/welcome" className="hero-example">처음이라면 1분 투어</Link><span className="hero-example-dot" aria-hidden="true">·</span><Link to="/example" className="hero-example">예시 그래프 먼저 보기</Link></p>
         </div>
         <HeroArt />
       </section>
@@ -94,6 +96,7 @@ export default function Home() {
 
       {/* 위 최근 그래프 카드가 그리던 그래프면 ‘이어서 그리기’ 를 두 번 말하지 않게 */}
       {!(recent && !recent.completed) && <Resume />}
+      <JoinCodeCard />
       <TodayQuestion />
       <GroupTopics />
       <GroupNews />
@@ -323,7 +326,7 @@ export function TodayQuestion() {
   const [gq, setGq] = useState<{ name: string; topic: string } | null>(null)
   useEffect(() => {
     if (!user) return setGq(null)
-    api.groups().then((gs) => { const g = gs.find((x) => x.topic && x.topicAt?.slice(0, 10) === day); setGq(g ? { name: g.name, topic: g.topic } : null) }, () => setGq(null))
+    api.groups().then((gs) => { const g = gs.find((x) => !x.closedAt && x.topic && x.topicAt?.slice(0, 10) === day); setGq(g ? { name: g.name, topic: g.topic } : null) }, () => setGq(null))
   }, [user, day])
   const question = saved?.question || gq?.topic || todayQuestion(d)
   const [popped, setPopped] = useState(0)
@@ -462,7 +465,7 @@ export function GroupNews() {
   const [groups, setGroups] = useState<GroupSummary[]>([])
   const [, setTick] = useState(0) // 읽음 표시를 바꾸면 다시 그리기
   useEffect(() => {
-    if (user && labs) api.groups().then((gs) => setGroups(gs.filter((g) => g.news || g.nextEvent)), () => setGroups([]))
+    if (user && labs) api.groups().then((gs) => setGroups(gs.filter((g) => !g.closedAt && (g.news || g.nextEvent))), () => setGroups([])) // 끝낸 모임은 첫 화면에 안 보임
     else setGroups([])
   }, [user, labs])
   if (!groups.length) return null
@@ -490,14 +493,14 @@ export function GroupTopics() {
   const { user } = useAuth()
   const [groups, setGroups] = useState<GroupSummary[]>([])
   useEffect(() => {
-    if (user) api.groups().then((gs) => setGroups(gs.filter((g) => g.topic)), () => setGroups([]))
+    if (user) api.groups().then((gs) => setGroups(gs.filter((g) => !g.closedAt && (g.topic || g.task))), () => setGroups([]))
     else setGroups([])
   }, [user])
   if (!groups.length) return null
   return (
     <section className="container topics-wrap">
       <ul className="topics">
-        {groups.map((g) => (
+        {groups.map((g) => g.topic && (
           <li key={g.id} className="card topic-card">
             <p className="eyebrow">{g.name} · 함께 그릴 주제</p>
             <p className="serif topic-text">{g.topic}</p>
@@ -507,7 +510,46 @@ export function GroupTopics() {
             </span>
           </li>
         ))}
+        {/* 1.3.2: 모임장이 낸 이번 주 활동 */}
+        {groups.map((g) => { const a = g.task && ONE_LINE.find((x) => x.key === g.task); return a && (
+          <li key={`${g.id}-task`} className="card topic-card task-card">
+            <p className="eyebrow">{g.name} · 이번 주 활동</p>
+            <p className="serif topic-text">{a.title}</p>
+            <span className="topic-actions">
+              <Link to={`/graph/new?tpl=${a.tpl}&group=${g.id}`} className="btn btn-primary btn-sm">이 활동으로 그리기 · {a.minutes}분</Link>
+              <Link to={`/groups/${g.id}`} className="btn btn-text btn-sm">모임으로 가기</Link>
+            </span>
+          </li>
+        ) })}
       </ul>
+    </section>
+  )
+}
+
+/** 가입 직후 (1.3.2): 모임이 하나도 없을 때 ‘참여 코드가 있나요?’ 한 단계 — 코드를 적으면 그 모임으로 */
+export function JoinCodeCard() {
+  const { user } = useAuth()
+  const navigate = useNavigate()
+  const [groups, setGroups] = useState<GroupSummary[] | null>(null)
+  const [code, setCode] = useState('')
+  const [err, setErr] = useState('')
+  const [off, setOff] = useState(() => { try { return localStorage.getItem('gb-joincode-off') === '1' } catch { return false } })
+  useEffect(() => { if (user) api.groups().then(setGroups, () => setGroups(null)); else setGroups(null) }, [user])
+  if (!user || off || !groups || groups.length) return null
+  const dismiss = () => { try { localStorage.setItem('gb-joincode-off', '1') } catch { /* 저장 못 해도 괜찮아요 */ } setOff(true) }
+  const go = () => { setErr(''); api.joinGroup(code.trim()).then((g) => navigate(`/groups/${g.id}`), (e) => setErr(e.message)) }
+  return (
+    <section className="container news-wrap">
+      <form className="card join-code-card" onSubmit={(e) => { e.preventDefault(); if (code.trim()) go() }}>
+        <p className="news-label">모임 참여 코드가 있나요?</p>
+        <p className="muted small">선생님 · 모임장에게 받은 코드를 적으면 그 모임으로 들어가요. 없으면 넘어가도 돼요 — 혼자서도 그릴 수 있어요.</p>
+        <div className="inline-form">
+          <input value={code} maxLength={12} placeholder="예) A1B2C3" aria-label="모임 참여 코드" autoCapitalize="characters" onChange={(e) => setCode(e.target.value.toUpperCase().replace(/\s/g, ''))} />
+          <button type="submit" className="btn btn-primary btn-sm" disabled={!code.trim()}>들어가기</button>
+          <button type="button" className="btn btn-text btn-sm" onClick={dismiss}>코드가 없어요</button>
+        </div>
+        {err && <p className="alert" role="alert">{err}</p>}
+      </form>
     </section>
   )
 }

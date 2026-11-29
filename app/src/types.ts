@@ -5,6 +5,10 @@
 export type TimeScale = 'age' | 'year' | 'month' | 'hour'
 export type Visibility = 'private' | 'link'
 export type LineColor = 'rose' | 'sage' | 'sand' | 'lilac'
+/** 선 모양 (1.3.2): 부드럽게(지금까지의 선) · 곧게 · 계단처럼 · 구간마다(순간마다 ‘여기서부터 어떤 선’) */
+export type LineShape = 'curve' | 'straight' | 'step' | 'mixed'
+/** 한 구간의 모양 — 이 순간에서 다음 순간까지 */
+export type SegShape = 'curve' | 'straight' | 'step'
 
 export interface EntryReflection {
   feeling: string
@@ -30,6 +34,8 @@ export interface LifeEntry {
   turningPoint?: boolean
   /** 이 순간만 다른 질문 묶음 (실험 · 없으면 그래프의 묶음) */
   questionSet?: 'basic' | 'career' | 'relation' | 'school'
+  /** 선 모양이 ‘구간마다’ 일 때: 이 순간에서 다음 순간까지의 모양 (없으면 부드럽게) */
+  shapeFrom?: SegShape
 }
 
 /** 인생 구간 띠 하나 (실험): 예) 초등학교 7~13 */
@@ -53,6 +59,8 @@ export interface LifeGraph {
   questionSet?: 'career' | 'relation' | 'school'
   /** 내 선의 색 (0.10.0~, 없으면 rose) */
   lineColor?: LineColor
+  /** 선 모양 (1.3.2, 없으면 부드럽게) */
+  lineShape?: LineShape
   startPoint: number
   currentPoint: number
   visibility: Visibility
@@ -69,7 +77,7 @@ export interface LifeGraph {
   /** 나만의 질문 (실험 · 3개까지). 그때의 마음에 기본 질문과 함께 나온다 */
   myQuestions?: string[]
   /** 모임장이 정한 질문 (실험): 모임에서 그리기 시작할 때 모임의 것을 그대로 옮겨 둔다 (나중에 모임이 바꿔도 이 그래프는 그대로) */
-  prompts?: Pick<GroupPrompts, 'moments' | 'reflect' | 'now'>
+  prompts?: Pick<GroupPrompts, 'moments' | 'reflect' | 'now' | 'words'>
   /** 별 표시 (1.3.0): 기록 모아보기에서 먼저 보인다 */
   starred?: boolean
   completed: boolean
@@ -102,6 +110,8 @@ export interface GroupPrompts {
   reflect?: Partial<Record<ReflectKey, string>>
   now?: Partial<Record<NowKey, string>>
   present?: string[]
+  /** 1.3.2: 모임의 마음 단어 (12개 · 12자까지) — 감정 칩 · 단어 카드 앞에 */
+  words?: string[]
 }
 
 /** 그래프에 그릴 점 하나. 개인 기록과 공유 기록이 함께 쓴다. */
@@ -113,4 +123,6 @@ export interface GraphPoint {
   emotionLabel?: string
   description?: string
   turningPoint?: boolean
+  /** 이 점에서 다음 점까지의 선 모양 (graphPoints 가 그래프의 선 모양을 풀어 넣는다) */
+  shapeFrom?: SegShape
 }

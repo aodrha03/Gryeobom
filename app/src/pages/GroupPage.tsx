@@ -1,7 +1,10 @@
 import EmptyDoodle from '../components/EmptyDoodle'
+import ErrNote from '../components/ErrNote'
+import NearLimit from '../components/NearLimit'
+import { ONE_LINE } from './Activities'
 import { confirmDialog } from '../components/confirm'
 import { type ReactNode, useEffect, useRef, useState, type CSSProperties } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { useNavigate } from '../nav'
 import { markNewsSeen, useLabs } from '../labs'
 import QrCode from '../components/QrCode'
@@ -10,7 +13,7 @@ import { useAuth } from '../auth'
 import LifeGraph from '../components/LifeGraph'
 import HourRange from '../components/HourRange'
 import { CHEERS, MOMENT_EXAMPLES, NOW_QUESTIONS, PLAYBOOKS, splitStep, QUESTION_SETS, lineColorOf, monthFull, monthIndex, presetLabel, scoreWord, signed, timeLabel } from '../content'
-import { exportGroupCard, exportImage, smoothPath, spreadSameTime } from '../graph'
+import { exportGroupCard, exportImage, linePath, spreadSameTime } from '../graph'
 import { GROUP_POST } from '../share'
 import { formatDate } from '../store'
 import type { GroupPreset, GroupPrompts, NowKey, ReflectKey } from '../types'
@@ -23,9 +26,18 @@ export default function GroupPage() {
   const [err, setErr] = useState('')
   const [copied, setCopied] = useState<'' | 'code' | 'link'>('')
   const [inviteUrl, setInviteUrl] = useState('')
+  // 1.3.2: 출석 QR (/groups/:id?attend=일정id) 로 들어오면 참여를 남기기만 하고 주소를 정리한다
+  const [sp, setSp] = useSearchParams()
+  const [attendMsg, setAttendMsg] = useState('')
+  useEffect(() => {
+    const eid = sp.get('attend')
+    if (!eid || !user || !group) return
+    api.attend(id, eid, true).then((r) => setAttendMsg(`참여를 남겼어요 · 지금까지 ${r.count}명`), (e) => setAttendMsg(e.message)).finally(() => { const n = new URLSearchParams(sp); n.delete('attend'); setSp(n, { replace: true }); load() })
+  }, [sp, user, !!group])
 
   // 15초마다 다시 받다가 잠깐 끊긴 것이면 보던 화면을 그대로 둔다 (없어졌거나 나간 모임만 ‘없음’)
-  const load = () => api.group(id).then(setGroup, (e) => setGroup((g) => (g && !(e instanceof ApiError && e.status >= 400 && e.status < 500) ? g : null)))
+  const seq = useRef(0) // 1.3.2 점검: 늦게 온 옛 응답이 새 화면을 덮지 않게 · 429 · 401 은 ‘없는 모임’ 으로 보지 않는다
+  const load = () => { const n = ++seq.current; return api.group(id).then((g) => { if (n === seq.current) setGroup(g) }, (e) => setGroup((g) => (g && !(e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 429) ? g : null))) }
   // 누군가 고치거나 나누면 바로 보이도록: 화면을 보고 있는 동안 15초마다, 다시 돌아왔을 때 새로 받는다
   useEffect(() => {
     if (!user) return
@@ -127,6 +139,7 @@ export default function GroupPage() {
           {formatDate(group.closedAt)}에 끝난 모임이에요. 지금은 보기만 할 수 있어요 (새로 들어오기 · 나누기 · 일정 더하기는 멈춰요).
         </p>
       )}
+      {group.closedAt && <ClosedNotes group={group} onSaved={load} />}
 
       {editInfo && (
         <section className="card section-tight">
@@ -148,6 +161,7 @@ export default function GroupPage() {
       <div className="group-now">
         <NewsCard group={group} onSaved={load} />
         <TopicCard group={group} onSaved={load} />
+        <TaskCard group={group} onSaved={load} />
         <EventsCard group={group} onSaved={load} />
       </div>
       {group.isManager && !group.closedAt && <GroupSwitches group={group} onSaved={load} />}
@@ -186,7 +200,8 @@ export default function GroupPage() {
       <p className="demo-note">
         서로의 선을 판단하지 않고 바라봐요. 응원은 정해진 말로만 보낼 수 있고, 몇 개를 받았는지는 그래프 주인만 볼 수 있어요.
       </p>
-      {err && <p className="alert" role="alert">{err}</p>}
+      {attendMsg && <p className="notice" role="status">{attendMsg}</p>}
+      <ErrNote err={err} onRetry={load} />
 
       {group.posts.length > 1 && <TogetherLines posts={group.posts} />}
 
@@ -372,14 +387,13 @@ export function TogetherLines({ posts }: { posts: GroupPost[] }) {
     .map((p) => {
       const g = p.graph
       const span = Math.max(1, g.currentPoint - g.startPoint)
-      const pts = [...g.entries]
-        .sort((a, b) => a.timePoint - b.timePoint)
-        .map((e) => ({ x: pad + ((e.timePoint - g.startPoint) / span) * (W - pad * 2), y: pad + ((5 - e.emotionScore) / 10) * (H - pad * 2) }))
+      const es = [...g.entries].sort((a, b) => a.timePoint - b.timePoint)
+      const pts = es.map((e) => ({ x: pad + ((e.timePoint - g.startPoint) / span) * (W - pad * 2), y: pad + ((5 - e.emotionScore) / 10) * (H - pad * 2) }))
       const xy = spreadSameTime(pts.map((q) => ({ ...q, x: stretch(q.x) })), 10, pad, W - pad)
       const last = xy[xy.length - 1]
       // 마지막 순간에서 ‘지금’까지는 점선으로 잇는다 (모두 지금에 닿도록)
       const trail = last && last.x < W - pad - 1 ? `M${last.x.toFixed(1)},${last.y.toFixed(1)} L${W - pad},${last.y.toFixed(1)}` : ''
-      return { id: p.id, mine: p.mine, color: lineColorOf(g.tone), d: smoothPath(xy), trail }
+      return { id: p.id, mine: p.mine, color: lineColorOf(g.tone), d: linePath(xy, es.map((e) => e.shapeFrom)), trail }
     })
     .filter((l) => l.d)
   if (lines.length < 2) return null
@@ -490,6 +504,10 @@ function Post({ post, open, onToggle, canRemove, onCheer, onRemove }: {
 
 /** 일정 · 소식을 다루는 사람: 모임장 · 공동 모임장 · 도우미(실험) */
 const crew = (g: GroupDetail) => g.isManager || !!g.isHelper
+/** 다음 주 월요일 (한국 시간) — 이번 주 활동 미루기 */
+const nextMonday = () => { const d = new Date(Date.now() + 9 * 3600_000); d.setUTCDate(d.getUTCDate() + ((8 - d.getUTCDay()) % 7 || 7)); return d.toISOString().slice(0, 10) }
+/** 내일 (한국 시간) YYYY-MM-DD — 소식 예약 날짜의 최소값 */
+const tomorrow = () => new Date(Date.now() + 9 * 3600_000 + 864e5).toISOString().slice(0, 10)
 
 /** 날짜 → ‘11월 20일 (목)’ */
 export const dayLabel = (day: string) => {
@@ -512,7 +530,7 @@ function CopyGroupButton({ group }: { group: GroupDetail }) {
   const navigate = useNavigate()
   if (!labs || !group.isManager) return null
   const go = async () => {
-    const name = window.prompt('새 모임 이름 (소개 · 주제 · 함께 그릴 시간은 그대로 가져와요)', `${group.name} (새 학기)`.slice(0, 30))
+    const name = window.prompt('새 모임 이름 (소개 · 주제 · 함께 그릴 시간 · 질문 · 마음 단어 · 이번 주 활동을 그대로 가져와요)', `${group.name} (새 학기)`.slice(0, 30))
     if (!name?.trim()) return
     try {
       navigate(`/groups/${(await api.copyGroup(group.id, name.trim())).id}`)
@@ -569,6 +587,7 @@ function EventsCard({ group, onSaved }: { group: GroupDetail; onSaved: () => voi
               <span className="event-day">{dayLabel(e.day)}{e.day === today && <b className="news-new">오늘</b>}{e.day === tomorrow && <b className="news-new is-soon">내일</b>}</span>
               <span className="event-title">{e.title}</span>
               {e.day === today && <AttendButton e={e} onClick={() => attend(e)} />}
+              {crew(group) && e.day >= today && <AttendQr group={group} e={e} />}
               {crew(group) && <button type="button" className="btn btn-text btn-sm danger" onClick={() => api.removeEvent(group.id, e.id).then(onSaved, () => {})} aria-label={`${e.title} 일정 지우기`}>지우기</button>}
             </li>
           ))}
@@ -597,7 +616,7 @@ function EventsCard({ group, onSaved }: { group: GroupDetail; onSaved: () => voi
           <button type="button" className="btn btn-text btn-sm" onClick={() => setAdding(false)}>그만두기</button>
         </form>
       )}
-      {err && <p className="alert" role="alert">{err}</p>}
+      <ErrNote err={err} />
     </section>
   )
 }
@@ -629,15 +648,20 @@ function NewsCard({ group, onSaved }: { group: GroupDetail; onSaved: () => void 
   const labs = useLabs('group')
   const [edit, setEdit] = useState(false)
   const [text, setText] = useState(group.news ?? '')
+  const [from, setFrom] = useState(group.newsFrom ?? '') // 1.3.2: 예약
+  const [more, setMore] = useState(false) // 1.3.2: 긴 소식은 3줄까지만
   const [err, setErr] = useState('')
   useEffect(() => {
     if (group.news && group.newsAt) markNewsSeen(group.id, group.newsAt)
   }, [group.id, group.news, group.newsAt])
   if (!labs || group.hidden?.includes('news') || (!group.news && !crew(group))) return null
+  const histKey = `gb-news-hist:${group.id}`
+  const hist = (): string[] => { try { return JSON.parse(localStorage.getItem(histKey) || '[]') } catch { return [] } }
   const save = async (news: string) => {
     setErr('')
     try {
-      await api.setNews(group.id, news)
+      await api.setNews(group.id, news, from)
+      if (news) { try { localStorage.setItem(histKey, JSON.stringify([news, ...hist().filter((x) => x !== news)].slice(0, 5))) } catch { /* 기억 못 하면 다음에 없을 뿐 */ } } // 1.3.2: 지난 소식 다시 쓰기
       setEdit(false)
       onSaved()
     } catch (e) {
@@ -648,11 +672,18 @@ function NewsCard({ group, onSaved }: { group: GroupDetail; onSaved: () => void 
     return (
       <form className="card news-card" onSubmit={(e) => { e.preventDefault(); save(text.trim()) }}>
         <label className="field">
-          <span className="field-label">모임 소식 <small className="muted">{text.length}/300</small></span>
+          <span className="field-label">모임 소식</span>
           <textarea rows={3} value={text} maxLength={300} autoFocus placeholder="예) 다음 주 수요일은 쉬어요. 그 다음 주에 ‘처음 해낸 일’ 로 함께 그려요." onChange={(e) => setText(e.target.value)} />
+          <NearLimit n={text.length} max={300} />
         </label>
-        <p className="muted small">모임 사람들의 첫 화면에 ‘새 소식’ 으로 보여요. 비우고 저장하면 내려요.</p>
-        {err && <p className="alert" role="alert">{err}</p>}
+        {hist().length > 0 && <div className="chips news-hist" aria-label="지난 소식 다시 쓰기">{hist().map((h) => <button key={h} type="button" className="chip" title={h} onClick={() => setText(h)}>{h.length > 28 ? h.slice(0, 28) + '…' : h}</button>)}</div>}
+        <label className="field news-from">
+          <span className="field-label">보이기 시작할 날 <em>(선택)</em></span>
+          <input type="date" value={from} min={tomorrow()} onChange={(e) => setFrom(e.target.value)} />
+          <small className="muted">비우면 바로 보여요. 날을 정하면 그날부터 모임 사람들에게 보이고, 그전엔 모임장 · 도우미만 봐요.</small>
+        </label>
+        <p className="muted small">모임 사람들의 첫 화면에 ‘새 소식’ 으로 보여요. 비우고 저장하면 내려요. Ctrl+Enter 로도 올라가요.</p>
+        <ErrNote err={err} />
         <div className="form-actions">
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEdit(false)}>닫기</button>
           <button type="submit" className="btn btn-primary btn-sm">올리기</button>
@@ -670,9 +701,10 @@ function NewsCard({ group, onSaved }: { group: GroupDetail; onSaved: () => void 
   }
   return (
     <section className="card news-card">
-      <p className="news-label">모임 소식 · {formatDate(group.newsAt ?? '')}</p>
-      <p className="news-text">{group.news}</p>
-      {crew(group) && <button type="button" className="btn btn-text btn-sm" onClick={() => { setText(group.news ?? ''); setEdit(true) }}>소식 고치기</button>}
+      <p className="news-label">모임 소식 · {formatDate(group.newsAt ?? '')}{group.newsFrom && <b className="news-sched">{group.newsFrom.slice(5).replace('-', '. ')}. 부터 모임 사람들에게 보여요</b>}</p>
+      <p className={`news-text${!more && (group.news?.length ?? 0) > 120 ? ' is-clamp' : ''}`}>{group.news}</p>
+      {!more && (group.news?.length ?? 0) > 120 && <button type="button" className="btn btn-text btn-sm" onClick={() => setMore(true)}>더 보기</button>}
+      {crew(group) && <button type="button" className="btn btn-text btn-sm" onClick={() => { setText(group.news ?? ''); setFrom(group.newsFrom && group.newsFrom >= tomorrow() ? group.newsFrom : ''); setEdit(true) }}>소식 고치기</button>}
     </section>
   )
 }
@@ -697,11 +729,11 @@ function TopicCard({ group, onSaved }: { group: GroupDetail; onSaved: () => void
     return (
       <form className="card topic-card" onSubmit={(e) => { e.preventDefault(); save(text.trim()) }}>
         <label className="field">
-          <span className="field-label">함께 그릴 주제 <small className="muted">{text.length}/80</small></span>
+          <span className="field-label">함께 그릴 주제</span>
           <input value={text} maxLength={80} autoFocus placeholder="예) 이번 학기, 나를 가장 많이 웃게 한 순간" onChange={(e) => setText(e.target.value)} />
         </label>
         <p className="muted small">모임 사람들의 첫 화면에도 보여요. 비우고 저장하면 주제를 내려요.</p>
-        {err && <p className="alert" role="alert">{err}</p>}
+        <ErrNote err={err} />
         <div className="form-actions">
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEdit(false)}>닫기</button>
           <button type="submit" className="btn btn-primary btn-sm">저장</button>
@@ -729,6 +761,52 @@ function TopicCard({ group, onSaved }: { group: GroupDetail; onSaved: () => void
   )
 }
 
+/** 이번 주 활동 (1.3.2): 모임장이 ‘선 하나 활동’ 하나를 고르면 모임 화면과 모임 사람들의 첫 화면에 카드로 */
+function TaskCard({ group, onSaved }: { group: GroupDetail; onSaved: () => void }) {
+  const labs = useLabs('group')
+  const [pick, setPick] = useState(false)
+  const [err, setErr] = useState('')
+  if (!labs || group.closedAt || (!group.task && !group.isManager)) return null
+  const cur = ONE_LINE.find((a) => a.key === group.task)
+  const save = (task: string) => api.setTask(group.id, task).then(() => { setPick(false); onSaved() }, (e) => setErr(e.message))
+  if (pick) {
+    return (
+      <section className="card topic-card task-card">
+        <p className="news-label">이번 주 활동 고르기 <span className="muted small">· 10~15분 짧은 활동 하나</span></p>
+        <div className="chips task-pick">
+          {ONE_LINE.map((a) => <button key={a.key} type="button" className="chip" aria-pressed={a.key === group.task} onClick={() => save(a.key)}>{a.title} · {a.minutes}분</button>)}
+        </div>
+        <ErrNote err={err} />
+        <div className="form-actions">
+          {cur && <button type="button" className="btn btn-text btn-sm danger" onClick={() => save('')}>내리기</button>}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPick(false)}>닫기</button>
+        </div>
+      </section>
+    )
+  }
+  if (!cur) {
+    return (
+      <button type="button" className="card topic-card topic-empty" onClick={() => setPick(true)}>
+        <span className="news-label">이번 주 활동</span>
+        <span className="muted">+ 선 하나 활동 중 하나를 이번 주 과제로 내 보세요</span>
+      </button>
+    )
+  }
+  return (
+    <section className="card topic-card task-card">
+      <p className="news-label">이번 주 활동 · {cur.minutes}분{group.taskFrom && <b className="news-sched">{group.taskFrom.slice(5).replace('-', '. ')}. 부터 모임 사람들에게 보여요</b>}</p>
+      <p className="serif topic-text">{cur.title}</p>
+      <p className="muted small">{cur.body}</p>
+      <span className="topic-actions">
+        <Link to={`/graph/new?tpl=${cur.tpl}&group=${group.id}`} className="btn btn-primary btn-sm">이 활동으로 그리기</Link>
+        {group.isManager && <button type="button" className="btn btn-text btn-sm" onClick={() => setPick(true)}>바꾸기</button>}
+        {group.isManager && !group.taskFrom && <button type="button" className="btn btn-text btn-sm" onClick={() => api.setTask(group.id, cur.key, nextMonday()).then(onSaved, (e) => setErr(e.message))}>다음 주로 미루기</button>}
+      </span>
+      <ErrNote err={err} />
+    </section>
+  )
+}
+
 /** 모임 리포트 (모임장 · 공동 모임장): 누가 무엇을 그렸는지는 없이, 모임 전체의 흐름만 */
 function ReportCard({ groupId, groupName }: { groupId: string; groupName: string }) {
   const [r, setR] = useState<GroupReport | null>(null)
@@ -740,9 +818,18 @@ function ReportCard({ groupId, groupName }: { groupId: string; groupName: string
     window.print()
   }
   const [open, setOpen] = useState(false)
+  // 1.3.2: 이번 달 · 지난달 나란히
+  const [cmp, setCmp] = useState<{ label: string; p: NonNullable<Awaited<ReturnType<typeof api.groupReport>>['period']> }[] | null>(null)
+  const [copied, setCopied] = useState('')
   useEffect(() => {
-    if (open) api.groupReport(groupId).then(setR, () => setR(null))
+    if (!open) return
+    api.groupReport(groupId).then(setR, () => setR(null))
+    const n = new Date(), y = n.getFullYear(), m = n.getMonth()
+    const d = (x: Date) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`
+    Promise.all([api.groupReport(groupId, d(new Date(y, m, 1)), d(n)), api.groupReport(groupId, d(new Date(y, m - 1, 1)), d(new Date(y, m, 0)))])
+      .then(([a, b]) => setCmp([{ label: '이번 달', p: a.period! }, { label: '지난달', p: b.period! }].filter((x) => x.p)), () => setCmp(null))
   }, [open, groupId])
+  const HELLO = ['아직 선을 안 그린 분들께 — 괜찮아요, 10분이면 돼요. 이번 주 활동 하나만 해 봐요.', '요즘 어떻게 지내요? 모임에서 그린 선이 궁금해요. 편할 때 한 장만 그려 봐요.', '잘 지내죠? 다음 모임 전에 ‘이번 주 한 선’ 하나만 남겨 두면 함께 보기 좋아요.']
   const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
   const max = Math.max(1, ...(r?.scores ?? []))
   return (
@@ -766,6 +853,20 @@ function ReportCard({ groupId, groupName }: { groupId: string; groupName: string
             <li><strong>{r.moments}</strong><span className="muted small">함께 나눈 순간</span></li>
             <li><strong>{r.cheers}</strong><span className="muted small">오간 응원 · 이번 주 새 글 {r.newPosts}</span></li>
           </ul>
+          {cmp && cmp.length === 2 && (
+            <div className="stats-table-wrap report-compare">
+              <table className="stats-table">
+                <thead><tr><th>기간</th><th>새로 들어온</th><th>그린 그래프</th><th>나눈 글</th><th>응원</th><th>활동</th><th>참여</th></tr></thead>
+                <tbody>{cmp.map((c) => <tr key={c.label}><td data-label="기간">{c.label}</td><td data-label="새로 들어온">{c.p.joined}</td><td data-label="그린 그래프">{c.p.graphs}</td><td data-label="나눈 글">{c.p.posts}</td><td data-label="응원">{c.p.cheers}</td><td data-label="활동">{c.p.events}</td><td data-label="참여">{c.p.attended}</td></tr>)}</tbody>
+              </table>
+            </div>
+          )}
+          {r.drawing + (r.members - r.sharers) > 0 && (
+            <div className="hello-box no-print">
+              <p className="field-label">아직 안 그린 사람에게 보낼 안부 한 줄 <small className="muted">· 눌러서 복사</small></p>
+              <div className="chips">{HELLO.map((h) => <button key={h} type="button" className="chip" onClick={() => navigator.clipboard?.writeText(h).then(() => setCopied(h), () => {})}>{copied === h ? '복사했어요 ✓' : h}</button>)}</div>
+            </div>
+          )}
           {r.scores ? (
             <>
               <p className="field-label">나눈 순간의 마음</p>
@@ -847,9 +948,9 @@ function ReportButton({ post }: { post: GroupPost }) {
             </fieldset>
             <label className="field">
               <span className="field-label">더 알려 줄 것 <em>(선택)</em> <small className="muted">{detail.length}/300</small></span>
-              <textarea rows={3} maxLength={300} value={detail} onChange={(e) => setDetail(e.target.value)} />
+              <textarea rows={3} maxLength={300} value={detail} onChange={(e) => setDetail(e.target.value)} /><NearLimit n={detail.length} max={300} />
             </label>
-            {err && <p className="alert" role="alert">{err}</p>}
+            <ErrNote err={err} />
             <div className="form-actions">
               <button type="button" className="btn btn-ghost" onClick={() => ref.current?.close()}>닫기</button>
               <button type="submit" className="btn btn-primary" disabled={!reason || state === 'sending'}>보내기</button>
@@ -927,9 +1028,9 @@ export function GroupInfoForm({ init, onSave, onCancel, submitText = '고치기'
       </label>
       <label className="field">
         <span className="field-label">모임 소개 <em>(선택)</em> <small className="muted">{d.intro.length}/200</small></span>
-        <textarea rows={3} maxLength={200} value={d.intro} placeholder="예) 매주 수요일, 서로의 선을 판단하지 않고 바라봐요." onChange={(e) => setD({ ...d, intro: e.target.value })} />
+        <textarea rows={3} maxLength={200} value={d.intro} placeholder="예) 매주 수요일, 서로의 선을 판단하지 않고 바라봐요." onChange={(e) => setD({ ...d, intro: e.target.value })} /><NearLimit n={d.intro.length} max={200} />
       </label>
-      {err && <p className="alert" role="alert">{err}</p>}
+      <ErrNote err={err} />
       <div className="form-actions">
         <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? '잠시만요…' : submitText}</button>
         {onCancel && <button type="button" className="btn btn-ghost" onClick={onCancel}>닫기</button>}
@@ -1099,7 +1200,7 @@ function PresetForm({ groupId, preset, onDone }: { groupId: string; preset: Grou
       {d.choice === 'month' && <div className="field-row">{month('시작 달', 'start')}{month('끝 달', 'end')}</div>}
       {d.choice === 'hour' && <HourRange whole start={d.start} end={d.end} onChange={(start, end) => set({ start, end })} />}
       <p className="muted small">{hint}</p>
-      {err && <p className="alert" role="alert">{err}</p>}
+      <ErrNote err={err} />
       <div className="form-actions">
         <button type="submit" className="btn btn-primary">정하기</button>
         {preset && (
@@ -1124,12 +1225,60 @@ function InviteExtras({ group, inviteUrl }: { group: GroupDetail; inviteUrl: str
         <p className="muted small qr-hint">휴대폰 카메라로 찍으면 바로 들어와요</p>
         <QrCode text={inviteUrl} size={260} label={`${group.name} 모임 초대 링크 QR`} />
         <p className="qr-code-text"><span className="muted small">또는 참여 코드</span><strong>{group.code}</strong></p>
+        <ol className="qr-steps print-only">
+          <li>휴대폰 카메라로 QR 을 찍거나, 그려봄을 열고 ‘함께 나누기’ 에 참여 코드를 적어요.</li>
+          <li>이름 · 생년월일로 로그인하고 (처음이면 별명만 더 적어요) 모임에 들어와요.</li>
+          <li>‘이 모임에서 그리기’ 로 나의 선을 그리고, 완성하면 모임에 나눠져요.</li>
+        </ol>
+        <div className="form-actions">
+          <button type="button" className="btn btn-ghost" onClick={() => window.print()}>A4 한 장으로 인쇄</button>
+          <button type="button" className="btn btn-primary" onClick={() => dialog.current?.close()}>닫기</button>
+        </div>
+      </dialog>
+    </span>
+  )
+}
+
+/** 1.3.2: 출석 QR — 찍으면 /groups/:id?attend=일정 으로 들어와 참여를 남긴다 (두 번 찍어도 풀리지 않음) */
+function AttendQr({ group, e }: { group: GroupDetail; e: GroupEvent }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [base, setBase] = useState('')
+  useEffect(() => { shareBase().then(setBase) }, [])
+  const url = `${base}/groups/${group.id}?attend=${e.id}`
+  return (
+    <>
+      <button type="button" className="btn btn-text btn-sm" onClick={() => dialog.current?.showModal()}>출석 QR</button>
+      <dialog ref={dialog} className="dialog qr-dialog" aria-label="출석 QR" onClick={(x) => x.target === x.currentTarget && dialog.current?.close()}>
+        <h2 className="card-title qr-title">{e.title}</h2>
+        <p className="muted small qr-hint">{dayLabel(e.day)} · 찍으면 참여가 남아요 (모임 사람만)</p>
+        {base && <QrCode text={url} size={260} label={`${e.title} 출석 QR`} />}
         <div className="form-actions">
           <button type="button" className="btn btn-ghost" onClick={() => window.print()}>인쇄</button>
           <button type="button" className="btn btn-primary" onClick={() => dialog.current?.close()}>닫기</button>
         </div>
       </dialog>
-    </span>
+    </>
+  )
+}
+
+/** 1.3.2: 끝낸 모임의 한 줄 소감 — 회원은 내 한 줄, 모임장은 모아 보기 */
+function ClosedNotes({ group, onSaved }: { group: GroupDetail; onSaved: () => void }) {
+  const [text, setText] = useState(group.myNote ?? '')
+  const [msg, setMsg] = useState('')
+  const save = () => api.groupNote(group.id, text.trim()).then(() => { setMsg(text.trim() ? '남겼어요. 고마워요.' : '지웠어요.'); onSaved() }, (e) => setMsg(e.message))
+  return (
+    <section className="card notes-card">
+      <p className="news-label">한 줄 소감 <small className="muted">· 이 모임은 나에게 어땠나요? 모임장만 봐요</small></p>
+      <form className="inline-form" onSubmit={(e) => { e.preventDefault(); save() }}>
+        <input value={text} maxLength={120} placeholder="예) 친구들 선을 보면서 나만 그런 게 아니구나 싶었어요" aria-label="한 줄 소감" onChange={(e) => setText(e.target.value)} />
+        <button type="submit" className="btn btn-primary btn-sm" disabled={text.trim() === (group.myNote ?? '')}>{group.myNote ? '고치기' : '남기기'}</button>
+      </form>
+      {msg && <p className="muted small" role="status">{msg}</p>}
+      {group.isManager && group.notes && (
+        group.notes.length ? <ul className="notes-list">{group.notes.map((n) => <li key={n.nickname + n.at}><span className="serif">“{n.text}”</span><small className="muted"> — {n.nickname} · {formatDate(n.at)}</small></li>)}</ul>
+        : <p className="muted small">아직 남긴 소감이 없어요. 모임 사람들에게 한 줄 부탁해 보세요.</p>
+      )}
+    </section>
   )
 }
 
@@ -1139,10 +1288,15 @@ function CloseGroupButton({ group, onSaved }: { group: GroupDetail; onSaved: () 
   if (!labs || !group.isManager) return null
   const go = async () => {
     const closing = !group.closedAt
-    if (closing && !await confirmDialog('모임을 끝낼까요? 나눈 그래프와 기록은 그대로 남고, 새로 들어오기 · 나누기 · 일정 더하기만 멈춰요. 언제든 다시 열 수 있어요.')) return
+    if (closing && !await confirmDialog('모임을 끝낼까요? 나눈 그래프와 기록은 그대로 남고, 새로 들어오기 · 나누기 · 일정 더하기만 멈춰요. 언제든 다시 열 수 있어요. 끝내기 전에 앨범을 ‘인쇄 · PDF’ 로 받아 두면 모임 사진첩이 남아요.')) return
     await api.setGroupClosed(group.id, closing).then(onSaved, (e) => window.alert(e.message))
   }
-  return <button type="button" className="btn btn-text" onClick={go}>{group.closedAt ? '모임 다시 열기' : '모임 끝내기 (보관)'}</button>
+  return (
+    <>
+      {!group.closedAt && group.posts.length > 0 && <Link to={`/groups/${group.id}/album`} className="btn btn-text btn-sm">끝내기 전에 앨범 PDF 받아 두기 ›</Link>}
+      <button type="button" className="btn btn-text" onClick={go}>{group.closedAt ? '모임 다시 열기' : '모임 끝내기 (보관)'}</button>
+    </>
+  )
 }
 
 /** 진행안 모음 — 골라 보고, 주제로 정하거나 큰 화면 진행 모드로 연다 */
@@ -1196,7 +1350,7 @@ function QuestionSetCard({ group, onSaved }: { group: GroupDetail; onSaved: () =
           </label>
         ))}
       </div>
-      {err && <p className="alert" role="alert">{err}</p>}
+      <ErrNote err={err} />
     </details>
   )
 }
@@ -1217,6 +1371,7 @@ function PromptsCard({ group, onSaved }: { group: GroupDetail; onSaved: () => vo
   const reflectQs = (QUESTION_SETS[(group.questionSet || 'basic') as keyof typeof QUESTION_SETS] ?? QUESTION_SETS.basic).questions
   const [moments, setMoments] = useState((p.moments ?? []).join('\n'))
   const [present, setPresent] = useState((p.present ?? []).join('\n'))
+  const [words, setWords] = useState((p.words ?? []).join('\n')) // 1.3.2: 모임의 마음 단어
   const [reflect, setReflect] = useState(rowsOf(reflectQs.map((q) => q.key as ReflectKey), p.reflect))
   const [now, setNow] = useState(rowsOf(NOW_QUESTIONS.map((q) => q.key as NowKey), p.now))
   const [msg, setMsg] = useState('')
@@ -1224,7 +1379,7 @@ function PromptsCard({ group, onSaved }: { group: GroupDetail; onSaved: () => vo
   const save = (next: GroupPrompts) => api.setPrompts(group.id, next).then(() => { setMsg('저장했어요. 이제 이 모임에서 그리면 이 질문으로 시작해요.'); onSaved() }, (e) => setMsg(e.message))
   const reset = async () => {
     if (!await confirmDialog('질문을 모두 기본으로 되돌릴까요?')) return
-    setMoments(''); setPresent('')
+    setMoments(''); setPresent(''); setWords('')
     setReflect(rowsOf(reflectQs.map((q) => q.key as ReflectKey))); setNow(rowsOf(NOW_QUESTIONS.map((q) => q.key as NowKey)))
     save({})
   }
@@ -1245,7 +1400,7 @@ function PromptsCard({ group, onSaved }: { group: GroupDetail; onSaved: () => vo
   return (
     <details className="card prompts-card">
       <summary><span className="news-label">질문 정하기</span> <span className="muted small">{custom ? '모임 질문을 쓰고 있어요' : '기억에 남는 순간 · 그때의 마음 · 지금의 나 · 큰 화면'}</span></summary>
-      <form className="prompts-form" onSubmit={(e) => { e.preventDefault(); save({ moments: lines(moments), reflect: valuesOf(reflect), now: valuesOf(now), present: lines(present) }) }}>
+      <form className="prompts-form" onSubmit={(e) => { e.preventDefault(); save({ moments: lines(moments), reflect: valuesOf(reflect), now: valuesOf(now), present: lines(present), words: lines(words) }) }}>
         <p className="muted small">비워 두면 기본 질문이 나와요. 회색 글씨가 지금 기본 질문이에요. 질문은 100자까지 적을 수 있어요.</p>
         <fieldset className="field prompt-part">
           <legend>기억에 남는 순간 · 예시 <small className="muted">(한 줄에 하나 · 8개까지 · 한 줄 40자까지)</small></legend>
@@ -1258,6 +1413,11 @@ function PromptsCard({ group, onSaved }: { group: GroupDetail; onSaved: () => vo
         <fieldset className="field prompt-part">
           <legend>지금의 나 · 질문</legend>
           {rows(NOW_QUESTIONS, now, setNow)}
+        </fieldset>
+        <fieldset className="field prompt-part">
+          <legend>모임의 마음 단어 <small className="muted">(한 줄에 하나 · 12개까지 · 12자까지)</small></legend>
+          <textarea rows={3} value={words} placeholder={'예) 뭉클함\n후련함\n든든함'} onChange={(e) => setWords(e.target.value)} />
+          <small className="muted">이 모임에서 그릴 때 감정 칩과 ‘지금의 나’ 단어 카드 맨 앞에 나와요.</small>
         </fieldset>
         <fieldset className="field prompt-part">
           <legend>큰 화면 ‘오늘 할 일’ <small className="muted">(한 줄에 하나 · 8줄까지 · 한 줄 60자까지)</small></legend>
@@ -1292,9 +1452,10 @@ function OrgLinkCard({ group, onSaved }: { group: GroupDetail; onSaved: () => vo
     <details className="card org-link-card">
       <summary><span className="news-label">동아리에 잇기</span> <span className="muted small">수련관 · 학교 같은 동아리에서 연결 코드를 받았다면</span></summary>
       <form className="inline-form" onSubmit={(e) => { e.preventDefault(); api.linkGroupOrg(group.id, code).then((r) => { setMsg(`‘${r.name}’ 에 이었어요.`); setCode(''); onSaved() }, (x) => setMsg(x.message)) }}>
-        <input value={code} maxLength={10} placeholder="동아리 연결 코드 6자리" aria-label="동아리 연결 코드" onChange={(e) => setCode(e.target.value.toUpperCase())} />
-        <button type="submit" className="btn btn-ghost btn-sm" disabled={code.trim().length < 4}>잇기</button>
+        <input value={code} maxLength={6} placeholder="동아리 연결 코드 6자리" aria-label="동아리 연결 코드" autoCapitalize="characters" onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))} />
+        <button type="submit" className="btn btn-ghost btn-sm" disabled={code.length !== 6}>잇기</button>
       </form>
+      {code.length > 0 && code.length < 6 && <p className="muted small" role="status">{6 - code.length}자 더 — 띄어쓰기 · 기호는 빼고 적어요 (붙여 넣어도 돼요).</p>}
       <p className="muted small">이으면 동아리 담당자가 이 모임의 흐름(나눈 사람 수 · 응원 수 같은 통계)만 봐요. 누가 무엇을 그렸는지, 그때의 마음은 보이지 않아요.</p>
       {msg && <p className="muted small" role="status">{msg}</p>}
     </details>

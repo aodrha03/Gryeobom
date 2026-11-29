@@ -27,9 +27,10 @@ export default function Lines() {
       {[...months.entries()].map(([m, rows]) => (
         <section key={m} className="lines-month">
           <h2 className="section-title">{m.slice(0, 4)}년 {Number(m.slice(5))}월 <small className="muted">{rows.length}줄</small></h2>
+          <MonthDots month={m} rows={rows} />
           <ol className="lines-list">
             {rows.map((a) => (
-              <li key={a.day} className="card lines-item" style={a.color ? { '--dot': a.color } as React.CSSProperties : undefined}>
+              <li key={a.day} id={`line-${a.day}`} className="card lines-item" style={a.color ? { '--dot': a.color } as React.CSSProperties : undefined}>
                 <time className="lines-day" dateTime={a.day}>{Number(a.day.slice(8))}일</time>
                 <div>
                   <p className="muted small lines-q">{a.question}</p>
@@ -42,6 +43,24 @@ export default function Lines() {
         </section>
       ))}
     </section>
+  )
+}
+
+/** 1.3.2: 달력 한 줄 — 날마다 점 하나, 한 줄을 남긴 날은 마음 색으로 (누르면 그 줄로) */
+function MonthDots({ month, rows }: { month: string; rows: Answer[] }) {
+  const [y, m] = month.split('-').map(Number)
+  const days = new Date(y, m, 0).getDate()
+  const first = new Date(y, m - 1, 1).getDay()
+  const by = new Map(rows.map((a) => [Number(a.day.slice(8)), a]))
+  return (
+    <ol className="month-dots" aria-label={`${y}년 ${m}월 달력`}>
+      {Array.from({ length: first }, (_, i) => <li key={`b${i}`} aria-hidden="true" />)}
+      {Array.from({ length: days }, (_, i) => { const a = by.get(i + 1); return (
+        <li key={i} className={a ? 'is-on' : undefined} style={a?.color ? { '--dot': a.color } as React.CSSProperties : undefined}>
+          {a ? <a href={`#line-${a.day}`} title={`${i + 1}일 · ${a.text.slice(0, 20)}`}><span>{i + 1}</span></a> : <span>{i + 1}</span>}
+        </li>
+      ) })}
+    </ol>
   )
 }
 

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
+import ErrNote from '../components/ErrNote'
+import NearLimit from '../components/NearLimit'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { useLabs } from '../labs'
@@ -90,11 +92,12 @@ export default function Contact() {
           </div>
         </fieldset>
         <label className="field">
-          <span className="field-label">내용 <small className="muted">{message.length}/1000</small></span>
+          <span className="field-label">내용</span>
           <textarea rows={6} maxLength={1000} required value={message} placeholder="예) 모임에 들어가는 코드를 잃어버렸어요." onChange={(e) => setMessage(e.target.value)} />
+          <NearLimit n={message.length} max={1000} />
           <small className="muted">‘{user.nickname}’ 계정으로 보내요. 이름 · 생년월일 · 연락처는 적지 않아도 돼요.</small>
         </label>
-        {err && <p className="alert" role="alert">{err}</p>}
+        <ErrNote err={err} />
         {msg && <p className="notice" role="status">{msg}</p>}
         <div className="form-actions"><button type="submit" className="btn btn-primary" disabled={busy || !kind || message.trim().length < 5}>보내기</button></div>
       </form>

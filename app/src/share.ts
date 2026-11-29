@@ -1,5 +1,5 @@
-import type { LifeGraph, LineColor, TimeScale } from './types.ts'
-import { graphTitle, sortEntries } from './store.ts'
+import type { LifeGraph, LineColor, TimeScale , SegShape } from './types.ts'
+import { segShapeOf, graphTitle, sortEntries } from './store.ts'
 
 /**
  * 공유 링크에 담기는 공개용 데이터.
@@ -14,7 +14,7 @@ export interface SharedGraph {
   tone?: LineColor
   startPoint: number
   currentPoint: number
-  entries: { title: string; timePoint: number; emotionScore: number; emotionLabel: string; description: string }[]
+  entries: { title: string; timePoint: number; emotionScore: number; emotionLabel: string; description: string; /** 1.3.2: 이 순간에서 다음 순간까지의 선 모양 (부드럽게는 생략) */ shapeFrom?: SegShape }[]
 }
 
 export interface ShareOptions {
@@ -41,6 +41,7 @@ export function toShared(g: LifeGraph, o: ShareOptions): SharedGraph {
       // 시점을 숨기면 0~100 사이의 상대 위치만 남긴다
       timePoint: o.time ? e.timePoint : Math.round(((e.timePoint - g.startPoint) / span) * 100),
       description: o.descriptions ? e.description : '',
+      ...(segShapeOf(g, e) !== 'curve' ? { shapeFrom: segShapeOf(g, e) } : {}),
     })),
   }
 }
@@ -113,7 +114,7 @@ export function sanitizeShared(raw: any): SharedGraph | null {
         const timePoint = num(e?.timePoint, startPoint, currentPoint, 1000)
         const emotionScore = num(e?.emotionScore, -5, 5)
         if (timePoint === null || emotionScore === null) return []
-        return [{ title: str(e.title, 40), timePoint, emotionScore, emotionLabel: str(e.emotionLabel, 12), description: str(e.description, 300) }]
+        return [{ title: str(e.title, 40), timePoint, emotionScore, emotionLabel: str(e.emotionLabel, 12), description: str(e.description, 300), ...(e.shapeFrom === 'straight' || e.shapeFrom === 'step' ? { shapeFrom: e.shapeFrom as SegShape } : {}) }]
       }),
     }
   } catch {

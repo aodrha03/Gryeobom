@@ -1,4 +1,4 @@
-import { chownSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { chownSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { createHash, createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
@@ -69,6 +69,8 @@ var ORG_NOTICE = [
 // src/store.ts
 /** 과거 → 현재 순서. 같은 시점이면 적은 순서를 유지한다. */
 var sortEntries = (entries) => [...entries].sort((a, b) => a.timePoint - b.timePoint);
+/** 1.3.2: 이 순간에서 다음 순간까지의 선 모양 — 그래프가 ‘구간마다’ 면 순간의 것, 아니면 그래프의 것 */
+var segShapeOf = (g, e) => g.lineShape === "mixed" ? e.shapeFrom ?? "curve" : g.lineShape ?? "curve";
 var graphTitle = (g) => g.title.trim() || "나의 작은 인생 이야기";
 // src/share.ts
 function toShared(g, o) {
@@ -86,7 +88,8 @@ function toShared(g, o) {
 			emotionLabel: e.emotionLabel,
 			emotionScore: e.emotionScore,
 			timePoint: o.time ? e.timePoint : Math.round((e.timePoint - g.startPoint) / span * 100),
-			description: o.descriptions ? e.description : ""
+			description: o.descriptions ? e.description : "",
+			...segShapeOf(g, e) !== "curve" ? { shapeFrom: segShapeOf(g, e) } : {}
 		}))
 	};
 }
@@ -150,7 +153,8 @@ function sanitizeShared(raw) {
 					timePoint,
 					emotionScore,
 					emotionLabel: str$1(e.emotionLabel, 12),
-					description: str$1(e.description, 300)
+					description: str$1(e.description, 300),
+					...e.shapeFrom === "straight" || e.shapeFrom === "step" ? { shapeFrom: e.shapeFrom } : {}
 				}];
 			})
 		};
@@ -230,6 +234,8 @@ function readConfig(env) {
 			name: v("SERVICE_OPERATOR").slice(0, 60),
 			contact: privacy
 		} : null,
+		termsUrl: link("TERMS_URL"),
+		privacyUrl: link("PRIVACY_URL"),
 		warnings
 	};
 }
@@ -502,11 +508,36 @@ function openDb(file) {
 	if (!circleCols3.some((c) => c.name === "question_set")) db.exec("ALTER TABLE circles ADD COLUMN question_set TEXT NOT NULL DEFAULT ''");
 	if (!circleCols3.some((c) => c.name === "prompts")) db.exec("ALTER TABLE circles ADD COLUMN prompts TEXT NOT NULL DEFAULT ''");
 	if (!circleCols3.some((c) => c.name === "hidden")) db.exec("ALTER TABLE circles ADD COLUMN hidden TEXT NOT NULL DEFAULT ''");
+	if (!circleCols3.some((c) => c.name === "news_from")) db.exec("ALTER TABLE circles ADD COLUMN news_from TEXT NOT NULL DEFAULT ''");
+	if (!circleCols3.some((c) => c.name === "task")) db.exec("ALTER TABLE circles ADD COLUMN task TEXT NOT NULL DEFAULT ''");
 	const colsOf = (t) => db.prepare(`SELECT name FROM pragma_table_info('${t}')`).all().map((c) => c.name);
 	if (!colsOf("admin_sessions").includes("who")) db.exec("ALTER TABLE admin_sessions ADD COLUMN who TEXT NOT NULL DEFAULT ''");
 	if (!colsOf("admin_sessions").includes("role")) db.exec("ALTER TABLE admin_sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'owner'");
 	if (!colsOf("admin_logins").includes("who")) db.exec("ALTER TABLE admin_logins ADD COLUMN who TEXT NOT NULL DEFAULT ''");
 	if (!colsOf("admin_logins").includes("user_nick")) db.exec("ALTER TABLE admin_logins ADD COLUMN user_nick TEXT NOT NULL DEFAULT ''");
+	if (!colsOf("circles").includes("task_from")) db.exec("ALTER TABLE circles ADD COLUMN task_from TEXT NOT NULL DEFAULT ''");
+	if (!colsOf("users").includes("view")) db.exec("ALTER TABLE users ADD COLUMN view TEXT NOT NULL DEFAULT ''");
+	if (!colsOf("orgs").includes("logo")) db.exec("ALTER TABLE orgs ADD COLUMN logo TEXT NOT NULL DEFAULT ''");
+	if (!colsOf("orgs").includes("invite_until")) db.exec("ALTER TABLE orgs ADD COLUMN invite_until TEXT NOT NULL DEFAULT ''");
+	if (!colsOf("orgs").includes("notes")) db.exec("ALTER TABLE orgs ADD COLUMN notes TEXT NOT NULL DEFAULT '{}'");
+	if (!colsOf("orgs").includes("linked")) db.exec("ALTER TABLE orgs ADD COLUMN linked TEXT NOT NULL DEFAULT '{}'");
+	db.exec(`
+    -- 1.3.2: 모임 끝낼 때 회원이 남기는 한 줄 소감 (모임장만 본다)
+    CREATE TABLE IF NOT EXISTS group_notes (
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      at TEXT NOT NULL,
+      PRIMARY KEY (circle_id, user_id)
+    );
+    -- 1.3.2: 사이트 설정 변경 이력 (누가 언제 무엇을)
+    CREATE TABLE IF NOT EXISTS settings_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at TEXT NOT NULL,
+      who TEXT NOT NULL DEFAULT '',
+      diff TEXT NOT NULL
+    );
+  `);
 	if (!colsOf("admin_logins").includes("user_id")) db.exec("ALTER TABLE admin_logins ADD COLUMN user_id TEXT NOT NULL DEFAULT ''");
 	if (!colsOf("admin_audit").includes("who")) db.exec("ALTER TABLE admin_audit ADD COLUMN who TEXT NOT NULL DEFAULT ''");
 	if (!colsOf("users").includes("admin_role")) db.exec("ALTER TABLE users ADD COLUMN admin_role TEXT NOT NULL DEFAULT ''");
@@ -587,6 +618,7 @@ function openDb(file) {
     CREATE INDEX IF NOT EXISTS reports_reporter ON reports(reporter_id);
   `);
 	if (!colsOf("admin_accounts").includes("user_id")) db.exec("ALTER TABLE admin_accounts ADD COLUMN user_id TEXT NOT NULL DEFAULT ''");
+	if (!colsOf("admin_accounts").includes("pw_changed_at")) db.exec("ALTER TABLE admin_accounts ADD COLUMN pw_changed_at TEXT NOT NULL DEFAULT ''");
 	return db;
 }
 var AUTO = /^auto-\d{4}-\d{2}-\d{2}(-\d{2})?\.db$/;
@@ -607,7 +639,12 @@ function maintain(db, folder, keep, now = /* @__PURE__ */ new Date(), copyTo = n
 	mkdirSync(folder, { recursive: true });
 	const k = new Date(now.getTime() + 324e5).toISOString();
 	const file = join(folder, `auto-${k.slice(0, 10)}-${k.slice(11, 13)}.db`);
-	if (!existsSync(file)) db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+	if (!existsSync(file)) {
+		const tmp = file + ".tmp";
+		rmSync(tmp, { force: true });
+		db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+		renameSync(tmp, file);
+	}
 	if (copyTo) try {
 		mkdirSync(copyTo, { recursive: true });
 		if (!existsSync(join(copyTo, basename(file)))) copyFileSync(file, join(copyTo, basename(file)));
@@ -643,7 +680,8 @@ function storageOf(db, folder) {
 		db: page.n,
 		backups: files.length,
 		backupBytes: files.reduce((n, f) => n + statSync(join(folder, f)).size, 0),
-		latest: files.at(-1) ?? null
+		latest: files.at(-1) ?? null,
+		latestAt: files.length ? statSync(join(folder, files.at(-1))).mtime.toISOString() : null
 	};
 }
 // server/app.ts
@@ -657,6 +695,18 @@ var HttpError = class extends Error {
 var COOKIE = "gb_session";
 var HOUR = 36e5;
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
+/** 오늘 날짜 YYYY-MM-DD (한국 시간) — 소식 예약 비교용 */
+/** 이번 주 활동으로 낼 수 있는 선 하나 활동 key (src/pages/Activities.tsx ONE_LINE 과 같이 고친다) */
+var TASK_KEYS = [
+	"today",
+	"week",
+	"year",
+	"school",
+	"first"
+];
+var todayKST = () => new Date(Date.now() + 324e5).toISOString().slice(0, 10);
+/** 약관 · 처리방침 문서의 시행일. src/pages/Legal.tsx 의 POLICY_DATE 와 함께 고친다 (관리자 ‘사이트 설정 → 시행일’ 과 다르면 점검에 경고) */
+var POLICY_DATE_ISO = "2026-12-05";
 var newId = () => randomBytes(12).toString("base64url");
 var sha = (s) => createHash("sha256").update(s).digest("hex");
 var str = (x, max) => typeof x === "string" ? x.slice(0, max) : "";
@@ -722,6 +772,7 @@ var RESET_TABLES = [
 	"posts",
 	"takedowns",
 	"reports",
+	"group_notes",
 	"members",
 	"circles",
 	"links",
@@ -738,6 +789,7 @@ var RESTORE_TABLES = [
 	"graphs",
 	"circles",
 	"members",
+	"group_notes",
 	"posts",
 	"cheers",
 	"links",
@@ -777,6 +829,11 @@ function sanitizeGraph(raw, id) {
 			"lilac"
 		].includes(raw.lineColor) ? { lineColor: raw.lineColor } : {},
 		...[
+			"straight",
+			"step",
+			"mixed"
+		].includes(raw.lineShape) ? { lineShape: raw.lineShape } : {},
+		...[
 			"career",
 			"relation",
 			"school"
@@ -808,7 +865,8 @@ function sanitizeGraph(raw, id) {
 				"career",
 				"relation",
 				"school"
-			].includes(e?.questionSet) ? { questionSet: e.questionSet } : {}
+			].includes(e?.questionSet) ? { questionSet: e.questionSet } : {},
+			...e?.shapeFrom === "straight" || e?.shapeFrom === "step" ? { shapeFrom: e.shapeFrom } : {}
 		})),
 		currentReflection: {
 			changed: str(r.changed, 1e3),
@@ -874,6 +932,7 @@ function sanitizePrompts(raw) {
 		return Object.keys(o).length ? o : void 0;
 	};
 	const moments = list(raw?.moments, 8, 40), present = list(raw?.present, 8, 60);
+	const words = list(raw?.words, 12, 12);
 	const reflect = keyed(raw?.reflect, [
 		"feeling",
 		"why",
@@ -892,6 +951,7 @@ function sanitizePrompts(raw) {
 	if (reflect) out.reflect = reflect;
 	if (nowQ) out.now = nowQ;
 	if (present.length) out.present = present;
+	if (words.length) out.words = words;
 	return out;
 }
 var readPrompts = (s) => s ? JSON.parse(s) : null;
@@ -993,7 +1053,9 @@ function sanitizeSite(b) {
 		developer: Object.values(developer).some(Boolean) ? developer : null,
 		operator: operator.name || operator.contact ? operator : null,
 		footer: t(b?.footer, 80),
-		policyDate: policyDate(b?.policyDate)
+		policyDate: policyDate(b?.policyDate),
+		termsUrl: url(b?.termsUrl, "이용약관 주소"),
+		privacyUrl: url(b?.privacyUrl, "개인정보 처리방침 주소")
 	};
 }
 /** 시행일: 비우거나 YYYY-MM-DD 인 실제 날짜만 (2020~2100) */
@@ -1008,13 +1070,13 @@ function createApp(db, opts) {
 	const one = (sql, ...p) => db.prepare(sql).get(...p);
 	const all = (sql, ...p) => db.prepare(sql).all(...p);
 	const run = (sql, ...p) => db.prepare(sql).run(...p);
-	const signupLimit = limiter(60, 9e5);
+	const signupLimit = limiter(300, 9e5);
 	const authLimit = limiter(30, 9e5);
 	const nameShort = limiter(10, 9e5);
 	const nameDay = limiter(30, 24 * HOUR);
 	const names = {
-		check: (k) => (nameShort.check(k), nameDay.check(k)),
-		hit: (k) => (nameShort.hit(k), nameDay.hit(k))
+		check: (k, _ip = "") => (nameShort.check(k), nameDay.check(k)),
+		hit: (k, _ip = "") => (nameShort.hit(k), nameDay.hit(k))
 	};
 	/** 만 14세 미만 생일로 가입하려다 막힌 이름(변환값) → 풀리는 시각 */
 	const youngNames = /* @__PURE__ */ new Map();
@@ -1023,9 +1085,10 @@ function createApp(db, opts) {
 	const linkMiss = limiter(60, 9e5);
 	const reportLimit = limiter(20, HOUR);
 	const cspLimit = limiter(60, HOUR);
-	const contactLimit = limiter(5, HOUR);
+	const contactLimit = limiter(60, HOUR);
+	const contactUserLimit = limiter(5, HOUR);
 	const adminLimit = limiter(5, 9e5);
-	const adminAll = limiter(50, HOUR);
+	const adminAll = limiter(200, HOUR);
 	/** 관리자 ‘요청 제한 · 차단’ 에 보일 것: [이름, 무엇으로 세는지, 제한] */
 	const LIMITS = [
 		[
@@ -1135,13 +1198,16 @@ function createApp(db, opts) {
 			nickname: row.nickname
 		};
 	}
+	/** 로그인 유지: remember(true=30일) 또는 keep 7 · 30 (1.3.2). 아니면 브라우저를 닫을 때까지(12시간) */
+	const keepOf = (b) => b?.keep === 7 ? 7 : b?.keep === 30 || b?.remember === true ? 30 : 0;
 	function startSession(res, userId, remember) {
 		const token = randomBytes(32).toString("base64url");
-		const ttl = remember ? 720 * HOUR : 12 * HOUR;
+		const days = remember === true ? 30 : typeof remember === "number" ? remember : 0;
+		const ttl = days ? days * 24 * HOUR : 12 * HOUR;
 		run("DELETE FROM sessions WHERE expires_at < ?", now());
 		run("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)", sha(token), userId, new Date(Date.now() + ttl).toISOString());
 		seen(userId, "");
-		setCookie(res, token, remember ? ttl / 1e3 : null);
+		setCookie(res, token, days ? ttl / 1e3 : null);
 	}
 	const me = (c) => {
 		if (!c.user) throw new HttpError(401, "로그인이 필요해요.");
@@ -1193,6 +1259,7 @@ function createApp(db, opts) {
 	};
 	/** 모임에 나누기 · 다시 나누기. ‘무엇을 나눌지’도 같이 두어, 그래프를 고치면 다시 만든다. 기간이 잘못된 그래프면 null. */
 	const upsertPost = (circleId, userId, g, o) => {
+		if (one("SELECT closed_at FROM circles WHERE id = ?", circleId)?.closed_at) return null;
 		const shared = sanitizeShared(postShared(g, o));
 		if (!shared) return null;
 		const data = JSON.stringify(shared), options = JSON.stringify(o);
@@ -1219,8 +1286,29 @@ function createApp(db, opts) {
 		new RegExp(`^${path.replace(/:(\w+)/g, "(?<$1>[\\w-]{1,64})")}$`),
 		h
 	]);
+	const VIEW_KEYS = [
+		"theme",
+		"text",
+		"quiet",
+		"easy",
+		"paper"
+	];
+	on("PUT", "/me/view", (c) => {
+		const u = me(c);
+		const v = {};
+		for (const k of VIEW_KEYS) if (c.body?.[k] !== void 0) v[k] = typeof c.body[k] === "boolean" ? c.body[k] : str(c.body[k], 10);
+		run("UPDATE users SET view = ? WHERE id = ?", JSON.stringify(v), u.id);
+		return { view: v };
+	});
 	on("GET", "/me", (c) => ({
 		user: c.user,
+		view: c.user ? (() => {
+			try {
+				return JSON.parse(one("SELECT view FROM users WHERE id = ?", c.user.id)?.view || "null");
+			} catch {
+				return null;
+			}
+		})() : null,
 		adminRole: lab("onelogin") && c.user ? one("SELECT admin_role AS r FROM users WHERE id = ?", c.user.id)?.r ?? "" : ""
 	}));
 	on("GET", "/me/cheers", (c) => {
@@ -1239,14 +1327,14 @@ function createApp(db, opts) {
 	* ‘이미 있음’(409)은 그 이름+생일이 맞다는 신호라, 만들기 시도는 이름 기준 횟수에 센다.
 	*/
 	function createUser(c, key, nameKey) {
-		names.check(nameKey);
+		names.check(nameKey, c.ip);
 		signupLimit.check(c.ip);
 		if (c.body.agree !== true) throw new HttpError(400, "이용약관과 개인정보 처리방침에 동의해 주세요.");
 		if (c.body.age14 !== true) throw new HttpError(400, "만 14세 이상인지 확인해 주세요.");
 		const nickname = clean(c.body.nickname);
 		if (nickname.length < 1 || nickname.length > 12) throw new HttpError(400, "별명은 1~12자로 정해 주세요.");
 		signupLimit.hit(c.ip);
-		names.hit(nameKey);
+		names.hit(nameKey, c.ip);
 		if (one("SELECT 1 FROM users WHERE login_key = ?", key)) throw new HttpError(409, "같은 이름과 생년월일로 만든 계정이 이미 있어요. 로그인해 주세요.");
 		const birth = validBirth(c.body.birth);
 		const young = !!birth && ageOf(birth) < 14;
@@ -1265,7 +1353,7 @@ function createApp(db, opts) {
 			nickname
 		};
 		run("INSERT INTO users (id, login_key, nickname, created_at, agreed_at) VALUES (?, ?, ?, ?, ?)", user.id, key, nickname, now(), now());
-		startSession(c.res, user.id, c.body.remember === true);
+		startSession(c.res, user.id, keepOf(c.body));
 		return user;
 	}
 	on("POST", "/auth/signup", (c) => {
@@ -1275,15 +1363,15 @@ function createApp(db, opts) {
 	on("POST", "/auth/login", (c) => {
 		authLimit.check(c.ip);
 		const { key, nameKey } = loginKey(c.body);
-		names.check(nameKey);
+		names.check(nameKey, c.ip);
 		const row = one("SELECT id, nickname FROM users WHERE login_key = ?", key);
 		if (!row) {
 			authLimit.hit(c.ip);
-			names.hit(nameKey);
+			names.hit(nameKey, c.ip);
 			throw new HttpError(401, "이름이나 생년월일이 맞지 않아요. 처음이라면 ‘처음이에요’에서 시작해 주세요.");
 		}
 		authLimit.reset(c.ip);
-		startSession(c.res, row.id, c.body.remember === true);
+		startSession(c.res, row.id, keepOf(c.body));
 		return { user: row };
 	});
 	on("POST", "/auth/logout", (c) => {
@@ -1292,15 +1380,39 @@ function createApp(db, opts) {
 		if (c.user) run("DELETE FROM admin_sessions WHERE user_id = ?", c.user.id);
 		setCookie(c.res, "", 0);
 	});
+	/** 1.3.2 점검: 모임장 계정이 지워지면 circles.owner_id CASCADE 로 모임 · 모든 사람의 나눈 선 · 일정이 통째로 사라졌다 (100명 점검에서 발견).
+	*  관리자 지움 · 휴면 정리 때는 공동 모임장 → 도우미 → 먼저 들어온 사람에게 모임장을 넘기고, 혼자인 모임만 함께 지운다. */
+	const handOverGroups = (userId) => {
+		let moved = 0;
+		for (const c of all("SELECT id FROM circles WHERE owner_id = ?", userId)) {
+			const next = one("SELECT user_id FROM members WHERE circle_id = ? AND user_id <> ? ORDER BY CASE role WHEN 'co' THEN 0 WHEN 'helper' THEN 1 ELSE 2 END, joined_at, rowid LIMIT 1", c.id, userId);
+			if (!next) continue;
+			run("UPDATE circles SET owner_id = ? WHERE id = ?", next.user_id, c.id);
+			run("UPDATE members SET role = '' WHERE circle_id = ? AND user_id = ?", c.id, next.user_id);
+			moved++;
+		}
+		return moved;
+	};
+	/** 다른 사람이 함께 있는 모임의 모임장인지 (스스로 탈퇴할 때는 먼저 넘기게 한다) */
+	const leadsOthers = (userId) => all("SELECT c.name FROM circles c WHERE c.owner_id = ? AND EXISTS (SELECT 1 FROM members m WHERE m.circle_id = c.id AND m.user_id <> ?)", userId, userId).map((r) => r.name);
 	on("POST", "/me/delete", (c) => {
 		const u = me(c);
 		if (!one("SELECT 1 FROM users WHERE id = ? AND login_key = ?", u.id, loginKey(c.body).key)) throw new HttpError(401, "이름이나 생년월일이 맞지 않아요.");
+		const leading = leadsOthers(u.id);
+		if (leading.length) throw new HttpError(400, `‘${leading[0]}’${leading.length > 1 ? ` 외 ${leading.length - 1}곳` : ""} 의 모임장이에요. 계정을 지우면 모임과 모임 사람들이 나눈 선이 함께 사라져요. 먼저 모임 화면에서 다른 사람에게 모임장을 넘기거나 모임을 없애 주세요.`);
 		run("DELETE FROM users WHERE id = ?", u.id);
 		run("DELETE FROM admin_sessions WHERE user_id = ?", u.id);
 		logPurge("탈퇴", 1);
 		setCookie(c.res, "", 0);
 	});
-	on("GET", "/graphs", (c) => all("SELECT data FROM graphs WHERE user_id = ? ORDER BY updated_at DESC", me(c).id).map((r) => JSON.parse(r.data)));
+	on("GET", "/graphs", (c) => all("SELECT id, data FROM graphs WHERE user_id = ? ORDER BY updated_at DESC", me(c).id).flatMap((r) => {
+		try {
+			return [JSON.parse(r.data)];
+		} catch {
+			console.error("[그래프] 읽지 못함", r.id);
+			return [];
+		}
+	}));
 	on("GET", "/graphs/:id", (c) => ownGraph(c.params.id, me(c).id));
 	on("PUT", "/graphs/:id", (c) => {
 		const u = me(c);
@@ -1359,13 +1471,20 @@ function createApp(db, opts) {
 	});
 	on("GET", "/groups", (c) => {
 		const u = me(c);
-		return all(`SELECT c.id, c.name, c.owner_id = ? AS isOwner, m.role, c.topic, c.topic_at AS topicAt, c.news, c.news_at AS newsAt, c.closed_at AS closedAt, c.hidden,
+		return all(`SELECT c.id, c.name, c.owner_id = ? AS isOwner, m.role, c.topic, c.topic_at AS topicAt, c.news, c.news_at AS newsAt, c.news_from AS newsFrom, c.task, c.task_from AS taskFrom, c.closed_at AS closedAt, c.hidden,
               (SELECT COUNT(*) FROM members WHERE circle_id = c.id) AS memberCount
          FROM circles c JOIN members m ON m.circle_id = c.id
-        WHERE m.user_id = ? ORDER BY m.joined_at DESC`, u.id, u.id).map(({ isOwner, role, hidden, ...g }) => {
+        WHERE m.user_id = ? ORDER BY m.joined_at DESC`, u.id, u.id).map(({ isOwner, role, hidden, newsFrom, taskFrom, ...g }) => {
 			const off = readHidden(hidden);
+			const crewRole = isOwner === 1 || role === "co" || role === "helper";
+			const scheduled = !!newsFrom && newsFrom > todayKST();
+			if (scheduled && !crewRole) off.push("news");
+			const taskLater = !!taskFrom && taskFrom > todayKST();
 			return {
 				...g,
+				...scheduled && crewRole ? { newsFrom } : {},
+				...taskLater && crewRole ? { taskFrom } : {},
+				task: lab("group") && !(taskLater && !crewRole) ? g.task : "",
 				news: off.includes("news") ? "" : g.news,
 				newsAt: off.includes("news") ? "" : g.newsAt,
 				topic: off.includes("topic") ? "" : g.topic,
@@ -1388,7 +1507,7 @@ function createApp(db, opts) {
 			code
 		};
 	});
-	/** 기능 묶음이 꺼져 있으면 없는 주소로. 개발 테스트 서버는 모두 켜짐 · 정식은 OFFICIAL 묶음(1.1.0~)과 관리자가 켠 묶음 (지금은 보호자 동의만 스위치) */
+	/** 기능 묶음이 꺼져 있으면 없는 주소로. 개발 테스트 서버는 모두 켜짐 · 정식은 OFFICIAL 묶음(1.1.0~)과 관리자가 켠 묶음 (지금은 로그인 하나로 · 사이트 지도 보드) */
 	const labs = (k) => {
 		if (!lab(k)) throw new HttpError(404, "찾을 수 없어요.");
 	};
@@ -1513,9 +1632,16 @@ function createApp(db, opts) {
 			title: JSON.parse(r.data).title
 		}));
 		const hidden = readHidden(circle.hidden);
+		const scheduled = !!circle.news_from && circle.news_from > todayKST();
+		if (scheduled && !circle.crew) hidden.push("news");
 		return {
 			myUnposted,
-			hidden,
+			hidden: readHidden(circle.hidden),
+			...scheduled && circle.crew ? { newsFrom: circle.news_from } : {},
+			task: lab("group") && !(circle.task_from > todayKST() && !circle.manager) ? circle.task : "",
+			...circle.task_from > todayKST() && circle.manager ? { taskFrom: circle.task_from } : {},
+			notes: circle.manager ? all("SELECT u.nickname, n.text, n.at FROM group_notes n JOIN users u ON u.id = n.user_id WHERE n.circle_id = ? ORDER BY n.at", circle.id) : void 0,
+			myNote: one("SELECT text FROM group_notes WHERE circle_id = ? AND user_id = ?", circle.id, u.id)?.text ?? "",
 			id: circle.id,
 			name: circle.name,
 			intro: circle.intro,
@@ -1565,8 +1691,26 @@ function createApp(db, opts) {
 		const u = me(c);
 		const circle = memberOf(c.params.id, u.id);
 		if (!circle.manager) throw new HttpError(403, "모임장 · 공동 모임장만 볼 수 있어요.");
-		return reportOf(circle.id);
+		const q = new URL(c.req.url ?? "", "http://x").searchParams;
+		const ymd = (x) => x && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : null;
+		const from = ymd(q.get("from")), to = ymd(q.get("to"));
+		return {
+			...reportOf(circle.id),
+			period: from && to && to >= from ? periodFor(circle.id, from, to) : null
+		};
 	});
+	/** 기간 동안 생긴 것만 센 표 (한국 시간 날짜) — 모임 리포트 · 동아리 리포트가 같이 쓴다 */
+	const periodFor = (id, from, to) => {
+		const kst = (col) => `date(${col}, '+9 hours') BETWEEN ? AND ?`;
+		return {
+			joined: one(`SELECT COUNT(*) AS n FROM members WHERE circle_id = ? AND ${kst("joined_at")}`, id, from, to).n,
+			graphs: one(`SELECT COUNT(*) AS n FROM graphs WHERE json_extract(data, '$.groupId') = ? AND ${kst("json_extract(data, '$.createdAt')")}`, id, from, to).n,
+			posts: one(`SELECT COUNT(*) AS n FROM posts WHERE circle_id = ? AND ${kst("created_at")}`, id, from, to).n,
+			cheers: one(`SELECT COUNT(*) AS n FROM cheers ch JOIN posts p ON p.id = ch.post_id WHERE p.circle_id = ? AND ${kst("ch.created_at")}`, id, from, to).n,
+			events: one("SELECT COUNT(*) AS n FROM events WHERE circle_id = ? AND day BETWEEN ? AND ?", id, from, to).n,
+			attended: one("SELECT COUNT(*) AS n FROM attendance a JOIN events e ON e.id = a.event_id WHERE e.circle_id = ? AND e.day BETWEEN ? AND ?", id, from, to).n
+		};
+	};
 	/** 모임 리포트: 누가 그렸는지 없이 모임 전체의 흐름 (모임장 · 동아리 담당자) */
 	function reportOf(circleId) {
 		const circle = { id: circleId };
@@ -1596,6 +1740,7 @@ function createApp(db, opts) {
 			cheers,
 			moments,
 			enough,
+			lastPostAt: posts.reduce((m, p) => !m || p.created_at > m ? p.created_at : m, null),
 			scores: enough ? scores : null,
 			labels: enough ? [...labels].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([label, n]) => ({
 				label,
@@ -1621,8 +1766,9 @@ function createApp(db, opts) {
 		if (!ev) throw new HttpError(404, "일정을 찾을 수 없어요.");
 		if (ev.day > todayKst()) throw new HttpError(400, "활동 날부터 참여를 남길 수 있어요.");
 		if (ev.day < daysAgoKst(7)) throw new HttpError(400, "지난 지 7일이 넘은 활동이에요.");
-		if (one("SELECT 1 FROM attendance WHERE event_id = ? AND user_id = ?", c.params.eid, u.id)) run("DELETE FROM attendance WHERE event_id = ? AND user_id = ?", c.params.eid, u.id);
-		else run("INSERT INTO attendance (event_id, user_id, at) VALUES (?, ?, ?)", c.params.eid, u.id, now());
+		const already = !!one("SELECT 1 FROM attendance WHERE event_id = ? AND user_id = ?", c.params.eid, u.id);
+		if (already && c.body.set !== true) run("DELETE FROM attendance WHERE event_id = ? AND user_id = ?", c.params.eid, u.id);
+		else if (!already) run("INSERT INTO attendance (event_id, user_id, at) VALUES (?, ?, ?)", c.params.eid, u.id, now());
 		return {
 			mine: !!one("SELECT 1 FROM attendance WHERE event_id = ? AND user_id = ?", c.params.eid, u.id),
 			count: one("SELECT COUNT(*) AS n FROM attendance WHERE event_id = ?", c.params.eid).n
@@ -1637,7 +1783,7 @@ function createApp(db, opts) {
 		let code = newCode();
 		while (one("SELECT 1 FROM circles WHERE code = ?", code)) code = newCode();
 		const id = newId();
-		run("INSERT INTO circles (id, name, intro, code, owner_id, created_at, preset, topic, topic_at, question_set, prompts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", id, name, src.intro, code, u.id, now(), src.preset, src.topic, src.topic ? now() : "", src.question_set, src.prompts);
+		run("INSERT INTO circles (id, name, intro, code, owner_id, created_at, preset, topic, topic_at, question_set, prompts, task) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", id, name, src.intro, code, u.id, now(), src.preset, src.topic, src.topic ? now() : "", src.question_set, src.prompts, src.task);
 		run("INSERT INTO members (circle_id, user_id, joined_at) VALUES (?, ?, ?)", id, u.id, now());
 		return {
 			id,
@@ -1670,6 +1816,21 @@ function createApp(db, opts) {
 		if (!memberOf(c.params.id, u.id).crew) throw new HttpError(403, "모임장 · 공동 모임장 · 도우미만 일정을 지울 수 있어요.");
 		run("DELETE FROM events WHERE id = ? AND circle_id = ?", c.params.eid, c.params.id);
 	});
+	const jsonOf = (s, fallback) => {
+		try {
+			return s ? JSON.parse(s) : fallback;
+		} catch {
+			return fallback;
+		}
+	};
+	/** 1.3.2: 모임이 동아리에 이어진 때 · 방법 기록 (담당자가 ‘모임 더하기’ · 모임장이 ‘연결 코드’) */
+	const markLinked = (o, circleId, how) => run("UPDATE orgs SET linked = ? WHERE id = ?", JSON.stringify({
+		...jsonOf(o.linked, {}),
+		[circleId]: {
+			at: now(),
+			how
+		}
+	}), o.id);
 	/** 동아리 연결 코드 (모임장이 자기 모임을 동아리에 이을 때). 없던 동아리면 이때 만든다 */
 	const orgCode = (o) => {
 		if (o.code) return o.code;
@@ -1721,10 +1882,14 @@ function createApp(db, opts) {
 		}));
 		return mine.map((o) => {
 			const v = orgView(o);
+			const notes = jsonOf(o.notes, {}), linked = jsonOf(o.linked, {});
 			const groups = v.groups.map((g) => ({
 				id: g.id,
 				name: g.name,
-				code: g.code,
+				code: isMember(g.id, u.id) ? g.code : "",
+				note: notes[g.id] ?? "",
+				linkedAt: linked[g.id]?.at ?? "",
+				linkedHow: linked[g.id]?.how ?? "",
 				report: reportOf(g.id),
 				period: periodOf(g.id),
 				newsOff: readHidden(one("SELECT hidden FROM circles WHERE id = ?", g.id)?.hidden ?? "").includes("news")
@@ -1733,8 +1898,10 @@ function createApp(db, opts) {
 			return {
 				id: v.id,
 				name: v.name,
+				logo: o.logo,
 				code: orgCode(o),
-				invite: o.invite,
+				invite: o.invite && (!o.invite_until || o.invite_until > now()) ? o.invite : "",
+				inviteUntil: o.invite_until,
 				managers: v.managers.map((m) => ({
 					id: m.id,
 					nickname: m.nickname,
@@ -1789,8 +1956,37 @@ function createApp(db, opts) {
 		const o = myOrg(c.params.id, me(c).id);
 		const name = clean(c.body.name).slice(0, 40);
 		if (!name) throw new HttpError(400, "동아리 이름을 적어 주세요.");
-		run("UPDATE orgs SET name = ? WHERE id = ?", name, o.id);
-		return { name };
+		const logo = c.body.logo === void 0 ? o.logo : [...clean(c.body.logo)].slice(0, 2).join("");
+		run("UPDATE orgs SET name = ?, logo = ? WHERE id = ?", name, logo, o.id);
+		return {
+			name,
+			logo
+		};
+	});
+	on("PUT", "/orgs/:id/groups/:gid/note", (c) => {
+		labs("org");
+		const o = myOrg(c.params.id, me(c).id);
+		if (!JSON.parse(o.circle_ids).includes(c.params.gid)) throw new HttpError(404, "이 동아리에 묶인 모임이 아니에요.");
+		const notes = jsonOf(o.notes, {});
+		const text = cleanText(c.body.text, 80);
+		if (text) notes[c.params.gid] = text;
+		else delete notes[c.params.gid];
+		run("UPDATE orgs SET notes = ? WHERE id = ?", JSON.stringify(notes), o.id);
+		return { text };
+	});
+	on("PUT", "/orgs/:id/task", (c) => {
+		labs("org");
+		const o = myOrg(c.params.id, me(c).id);
+		const task = TASK_KEYS.includes(c.body.task) ? c.body.task : "";
+		let n = 0;
+		for (const id of JSON.parse(o.circle_ids)) if (one("SELECT closed_at FROM circles WHERE id = ?", id)?.closed_at === "") {
+			run("UPDATE circles SET task = ?, task_from = '' WHERE id = ?", task, id);
+			n++;
+		}
+		return {
+			task,
+			groups: n
+		};
 	});
 	on("DELETE", "/orgs/:id", (c) => {
 		labs("org");
@@ -1809,8 +2005,12 @@ function createApp(db, opts) {
 		labs("org");
 		const o = myOrg(c.params.id, me(c).id);
 		const token = randomBytes(18).toString("base64url");
-		run("UPDATE orgs SET invite = ? WHERE id = ?", token, o.id);
-		return { invite: token };
+		const until = new Date(Date.now() + 168 * HOUR).toISOString();
+		run("UPDATE orgs SET invite = ?, invite_until = ? WHERE id = ?", token, until, o.id);
+		return {
+			invite: token,
+			inviteUntil: until
+		};
 	});
 	on("DELETE", "/orgs/:id/invite", (c) => {
 		labs("org");
@@ -1833,12 +2033,17 @@ function createApp(db, opts) {
 		if (!memberOf(gid, u.id).manager) throw new HttpError(403, "내가 모임장 · 공동 모임장인 모임만 더할 수 있어요. 다른 모임은 그 모임장에게 연결 코드를 알려 주세요.");
 		const ids = [.../* @__PURE__ */ new Set([...JSON.parse(o.circle_ids), gid])];
 		run("UPDATE orgs SET circle_ids = ? WHERE id = ?", JSON.stringify(ids), o.id);
+		markLinked(o, gid, "manager");
 		return { groups: ids.length };
 	});
 	on("DELETE", "/orgs/:id/groups/:gid", (c) => {
 		labs("org");
 		const o = myOrg(c.params.id, me(c).id);
 		run("UPDATE orgs SET circle_ids = ? WHERE id = ?", JSON.stringify(JSON.parse(o.circle_ids).filter((x) => x !== c.params.gid)), o.id);
+		const notes = jsonOf(o.notes, {}), linked = jsonOf(o.linked, {});
+		delete notes[c.params.gid];
+		delete linked[c.params.gid];
+		run("UPDATE orgs SET notes = ?, linked = ? WHERE id = ?", JSON.stringify(notes), JSON.stringify(linked), o.id);
 	});
 	on("POST", "/groups/:id/org", (c) => {
 		labs("org");
@@ -1851,6 +2056,7 @@ function createApp(db, opts) {
 			throw new HttpError(404, "그 연결 코드의 동아리를 찾지 못했어요. 동아리 담당자에게 한 번 더 확인해 주세요.");
 		}
 		run("UPDATE orgs SET circle_ids = ? WHERE id = ?", JSON.stringify([.../* @__PURE__ */ new Set([...JSON.parse(o.circle_ids), c.params.id])]), o.id);
+		markLinked(o, c.params.id, "code");
 		return {
 			id: o.id,
 			name: o.name
@@ -1869,6 +2075,7 @@ function createApp(db, opts) {
 		if (!o) throw new HttpError(404, "맡은 동아리를 찾을 수 없어요.");
 		const news = cleanText(c.body.news, 300);
 		const at = news ? now() : "";
+		const from = news && typeof c.body.from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(c.body.from) && c.body.from > todayKST() ? c.body.from : "";
 		const ids = JSON.parse(o.circle_ids);
 		let skipped = 0;
 		for (const id of ids) {
@@ -1878,16 +2085,17 @@ function createApp(db, opts) {
 				skipped++;
 				continue;
 			}
-			run("UPDATE circles SET news = ?, news_at = ? WHERE id = ?", news, at, id);
+			run("UPDATE circles SET news = ?, news_at = ?, news_from = ? WHERE id = ?", news, at, from, id);
 		}
 		return {
 			news,
 			newsAt: at,
+			newsFrom: from,
 			groups: ids.length - skipped,
 			skipped
 		};
 	});
-	const orgByInvite = (token) => str(token, 64).length >= 16 ? one("SELECT * FROM orgs WHERE invite <> '' AND invite = ?", str(token, 64)) : void 0;
+	const orgByInvite = (token) => str(token, 64).length >= 16 ? one("SELECT * FROM orgs WHERE invite <> '' AND invite = ? AND (invite_until = '' OR invite_until > ?)", str(token, 64), now()) : void 0;
 	on("GET", "/org-invite/:token", (c) => {
 		labs("org");
 		linkMiss.check(c.ip);
@@ -1924,10 +2132,34 @@ function createApp(db, opts) {
 		if (!memberOf(c.params.id, u.id).crew) throw new HttpError(403, "모임장 · 공동 모임장 · 도우미만 소식을 올릴 수 있어요.");
 		const news = cleanText(c.body.news, 300);
 		const at = news ? now() : "";
-		run("UPDATE circles SET news = ?, news_at = ? WHERE id = ?", news, at, c.params.id);
+		const from = news && typeof c.body.from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(c.body.from) && c.body.from > todayKST() ? c.body.from : "";
+		run("UPDATE circles SET news = ?, news_at = ?, news_from = ? WHERE id = ?", news, at, from, c.params.id);
 		return {
 			news,
-			newsAt: at
+			newsAt: at,
+			newsFrom: from
+		};
+	});
+	on("PUT", "/groups/:id/note", (c) => {
+		labs("group");
+		const u = me(c);
+		const circle = memberOf(c.params.id, u.id);
+		if (!circle.closed_at) throw new HttpError(400, "모임을 끝낸 뒤에 소감을 남길 수 있어요.");
+		const text = cleanText(c.body.text, 120);
+		if (text) run("INSERT INTO group_notes (circle_id, user_id, text, at) VALUES (?, ?, ?, ?) ON CONFLICT(circle_id, user_id) DO UPDATE SET text = excluded.text, at = excluded.at", circle.id, u.id, text, now());
+		else run("DELETE FROM group_notes WHERE circle_id = ? AND user_id = ?", circle.id, u.id);
+		return { text };
+	});
+	on("PUT", "/groups/:id/task", (c) => {
+		labs("group");
+		const u = me(c);
+		if (!memberOf(c.params.id, u.id).manager) throw new HttpError(403, "모임장 · 공동 모임장만 이번 주 활동을 정할 수 있어요.");
+		const task = TASK_KEYS.includes(c.body.task) ? c.body.task : "";
+		const from = task && typeof c.body.from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(c.body.from) && c.body.from > todayKST() ? c.body.from : "";
+		run("UPDATE circles SET task = ?, task_from = ? WHERE id = ?", task, from, c.params.id);
+		return {
+			task,
+			taskFrom: from
 		};
 	});
 	on("PUT", "/groups/:id/hidden", (c) => {
@@ -2006,14 +2238,14 @@ function createApp(db, opts) {
 		if (!user) {
 			authLimit.check(c.ip);
 			const { key, nameKey } = loginKey(c.body);
-			names.check(nameKey);
+			names.check(nameKey, c.ip);
 			user = one("SELECT id, nickname FROM users WHERE login_key = ?", key) ?? null;
 			if (user) {
 				authLimit.reset(c.ip);
-				startSession(c.res, user.id, c.body.remember === true);
+				startSession(c.res, user.id, keepOf(c.body));
 			} else if (c.body.nickname === void 0) {
 				authLimit.hit(c.ip);
-				names.hit(nameKey);
+				names.hit(nameKey, c.ip);
 				return { needSignup: true };
 			} else {
 				authLimit.hit(c.ip);
@@ -2151,7 +2383,9 @@ function createApp(db, opts) {
 	const envSite = {
 		publicUrl: opts.publicUrl ?? null,
 		developer: opts.developer ?? null,
-		operator: opts.operator ?? null
+		operator: opts.operator ?? null,
+		termsUrl: opts.termsUrl || void 0,
+		privacyUrl: opts.privacyUrl || void 0
 	};
 	const savedSite = () => {
 		const row = one("SELECT value FROM meta WHERE key = 'site'");
@@ -2162,13 +2396,19 @@ function createApp(db, opts) {
 		if (!lab("ops")) return null;
 		const v = one("SELECT value FROM meta WHERE key = 'maintenance'")?.value;
 		try {
-			return v ? JSON.parse(v) : null;
+			const m = v ? JSON.parse(v) : null;
+			if (m && !m.on && m.from && m.from <= now()) return {
+				...m,
+				on: true
+			};
+			return m;
 		} catch {
 			return null;
 		}
 	};
 	on("GET", "/config", () => {
 		const m = maintenance();
+		const soon = m && !m.on && m.from && Date.parse(m.from) - Date.now() < 36e5 ? m.from : "";
 		const t = lab("me") ? savedTerms() : null;
 		return {
 			...site(),
@@ -2177,6 +2417,9 @@ function createApp(db, opts) {
 			...m?.on ? { maintenance: {
 				message: m.message,
 				at: m.at
+			} } : soon ? { maintenanceSoon: {
+				message: m.message,
+				from: soon
 			} } : {},
 			...t ? { termsChange: t } : {}
 		};
@@ -2211,7 +2454,7 @@ function createApp(db, opts) {
 			"Content-Type": "text/plain; charset=utf-8",
 			"Cache-Control": "public, max-age=3600"
 		});
-		c.res.end(`User-agent: *\nAllow: /\n# 개인 · 운영 화면은 검색에 나오지 않게\nDisallow: /admin\nDisallow: /api/\nDisallow: /s/\nDisallow: /join/\nDisallow: /guardian/\nDisallow: /groups/\nDisallow: /org\nDisallow: /my\nDisallow: /me\nDisallow: /graph/\nDisallow: /lines\nDisallow: /words\nDisallow: /letters\nDisallow: /inbox\nDisallow: /login\nDisallow: /board\nDisallow: /review\n\nSitemap: ${siteBase(c)}/sitemap.xml\n`);
+		c.res.end(`User-agent: *\nAllow: /\n# 개인 · 운영 화면은 검색에 나오지 않게\nDisallow: /admin\nDisallow: /api/\nDisallow: /s/\nDisallow: /join/\nDisallow: /groups/\nDisallow: /org\nDisallow: /my\nDisallow: /me\nDisallow: /graph/\nDisallow: /lines\nDisallow: /words\nDisallow: /letters\nDisallow: /inbox\nDisallow: /login\nDisallow: /board\nDisallow: /review\n\nSitemap: ${siteBase(c)}/sitemap.xml\n`);
 		return RAW;
 	});
 	on("GET", "/admin/maintenance", (c) => {
@@ -2226,10 +2469,12 @@ function createApp(db, opts) {
 	on("PUT", "/admin/maintenance", (c) => {
 		labs("ops");
 		admin(c);
+		const from = typeof c.body.from === "string" && !Number.isNaN(Date.parse(c.body.from)) && Date.parse(c.body.from) > Date.now() ? new Date(c.body.from).toISOString() : "";
 		const m = {
 			on: c.body.on === true,
 			message: cleanText(c.body.message, 200),
-			at: now()
+			at: now(),
+			...from && c.body.on !== true ? { from } : {}
 		};
 		run("INSERT INTO meta (key, value) VALUES ('maintenance', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(m));
 		return m;
@@ -2373,6 +2618,7 @@ function createApp(db, opts) {
 		const ids = Array.isArray(c.body.ids) ? c.body.ids.map((x) => str(x, 64)).slice(0, 500) : [];
 		let deleted = 0;
 		for (const id of ids) if (one("SELECT 1 FROM users WHERE id = ? AND COALESCE(NULLIF(last_seen_at, ''), created_at) < ?", id, dormantSince(months))) {
+			handOverGroups(id);
 			run("DELETE FROM users WHERE id = ?", id);
 			deleted++;
 		}
@@ -2382,6 +2628,7 @@ function createApp(db, opts) {
 	on("GET", "/admin/errors", (c) => {
 		labs("ops");
 		admin(c);
+		if (new URL(c.req.url ?? "/", "http://x").searchParams.get("group") === "1") return all("SELECT message, COUNT(*) AS n, MAX(at) AS last, MIN(at) AS first, path FROM error_log GROUP BY message ORDER BY n DESC, last DESC LIMIT 50");
 		return all("SELECT at, method, path, message, stack FROM error_log ORDER BY id DESC LIMIT 200");
 	});
 	on("GET", "/admin/orgs", (c) => {
@@ -2446,7 +2693,7 @@ function createApp(db, opts) {
 	on("GET", "/admin/accounts", (c) => {
 		labs("ops");
 		owner(c);
-		return all("SELECT a.id, a.role, a.created_at AS createdAt, (SELECT MAX(at) FROM admin_logins l WHERE l.who = a.id AND l.ok = 1) AS lastLogin, a.user_id AS userId, (SELECT nickname FROM users WHERE id = a.user_id) AS userNick FROM admin_accounts a ORDER BY a.created_at");
+		return all("SELECT a.id, a.role, a.created_at AS createdAt, a.pw_changed_at AS pwChangedAt, (SELECT MAX(at) FROM admin_logins l WHERE l.who = a.id AND l.ok = 1) AS lastLogin, a.user_id AS userId, (SELECT nickname FROM users WHERE id = a.user_id) AS userNick FROM admin_accounts a ORDER BY a.created_at");
 	});
 	on("PUT", "/admin/accounts/:id", (c) => {
 		labs("ops");
@@ -2468,9 +2715,9 @@ function createApp(db, opts) {
 		const pw = str(c.body.password, 200);
 		if (pw && pw.length < 12) throw new HttpError(400, "비밀번호는 12자 이상이어야 해요.");
 		if (!has && !pw) throw new HttpError(400, "새 계정은 비밀번호(12자 이상)를 정해 주세요.");
-		if (has && pw) run("UPDATE admin_accounts SET role = ?, pw_hash = ? WHERE id = ?", role, hashPw(pw), id);
+		if (has && pw) run("UPDATE admin_accounts SET role = ?, pw_hash = ?, pw_changed_at = ? WHERE id = ?", role, hashPw(pw), now(), id);
 		else if (has) run("UPDATE admin_accounts SET role = ? WHERE id = ?", role, id);
-		else run("INSERT INTO admin_accounts (id, pw_hash, role, created_at) VALUES (?, ?, ?, ?)", id, hashPw(pw), role, now());
+		else run("INSERT INTO admin_accounts (id, pw_hash, role, created_at, pw_changed_at) VALUES (?, ?, ?, ?, ?)", id, hashPw(pw), role, now(), now());
 		if (has) run("DELETE FROM admin_sessions WHERE who = ? AND role <> 'owner'", id);
 		return {
 			id,
@@ -2612,6 +2859,7 @@ function createApp(db, opts) {
 		labs("ops");
 		admin(c);
 		if (c.body.dir2 !== void 0) {
+			owner(c);
 			const dir2 = str(c.body.dir2, 300).trim();
 			if (dir2 && !isAbsolute(dir2)) throw new HttpError(400, "서버 안 절대 경로로 적어 주세요. 예) /mnt/usb/geuryeobom");
 			if (dir2) try {
@@ -2726,7 +2974,7 @@ function createApp(db, opts) {
 		labs("org");
 		admin(c);
 		const token = randomBytes(18).toString("base64url");
-		if (!run("UPDATE orgs SET invite = ? WHERE id = ?", token, c.params.id).changes) throw new HttpError(404, "동아리를 찾을 수 없어요.");
+		if (!run("UPDATE orgs SET invite = ?, invite_until = ? WHERE id = ?", token, new Date(Date.now() + 168 * HOUR).toISOString(), c.params.id).changes) throw new HttpError(404, "동아리를 찾을 수 없어요.");
 		return { invite: token };
 	});
 	on("DELETE", "/admin/orgs/:id/invite", (c) => {
@@ -2887,7 +3135,9 @@ function createApp(db, opts) {
 	});
 	on("DELETE", "/admin/users/:id", (c) => {
 		admin(c);
+		const moved = handOverGroups(c.params.id);
 		if (run("DELETE FROM users WHERE id = ?", c.params.id).changes) logPurge("관리자가 지움", 1);
+		if (moved) logPurge("모임장 넘김(계정 지움)", moved);
 		run("DELETE FROM admin_sessions WHERE user_id = ?", c.params.id);
 	});
 	on("DELETE", "/admin/posts/:id", (c) => {
@@ -2947,6 +3197,27 @@ function createApp(db, opts) {
 	on("DELETE", "/admin/links/:code", (c) => {
 		admin(c);
 		run("DELETE FROM links WHERE code = ?", c.params.code);
+	});
+	on("GET", "/admin/sessions", (c) => {
+		admin(c);
+		const me = sha(cookieOf(c.req, ADMIN_COOKIE) ?? "");
+		return all("SELECT token_hash, who, role, user_id, created_at, expires_at FROM admin_sessions WHERE expires_at > ? ORDER BY created_at DESC", now()).map((s) => ({
+			who: s.who,
+			role: s.role,
+			user: s.user_id ? one("SELECT nickname FROM users WHERE id = ?", s.user_id)?.nickname ?? "" : "",
+			createdAt: s.created_at,
+			expiresAt: s.expires_at,
+			current: s.token_hash === me
+		}));
+	});
+	on("POST", "/admin/sessions/others", (c) => {
+		admin(c);
+		const me = sha(cookieOf(c.req, ADMIN_COOKIE) ?? "");
+		const n = run("DELETE FROM admin_sessions WHERE token_hash <> ?", me);
+		return {
+			ok: true,
+			n: Number(n?.changes ?? 0)
+		};
 	});
 	on("GET", "/admin/logins", (c) => {
 		admin(c);
@@ -3125,9 +3396,29 @@ function createApp(db, opts) {
 	});
 	on("PUT", "/admin/settings", (c) => {
 		admin(c);
+		const who = admin(c).who;
+		const before = site();
 		const s = sanitizeSite(c.body);
 		run("INSERT INTO meta (key, value) VALUES ('site', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(s));
+		const diff = {};
+		for (const k of [
+			"publicUrl",
+			"operator",
+			"developer",
+			"footer",
+			"policyDate",
+			"termsUrl",
+			"privacyUrl"
+		]) if (JSON.stringify(before[k] ?? null) !== JSON.stringify(s[k] ?? null)) diff[k] = [before[k] ?? null, s[k] ?? null];
+		if (Object.keys(diff).length) run("INSERT INTO settings_log (at, who, diff) VALUES (?, ?, ?)", now(), who, JSON.stringify(diff));
 		return s;
+	});
+	on("GET", "/admin/settings/log", (c) => {
+		admin(c);
+		return all("SELECT at, who, diff FROM settings_log ORDER BY id DESC LIMIT 20").map((r) => ({
+			...r,
+			diff: JSON.parse(r.diff)
+		}));
 	});
 	on("GET", "/admin/notice", (c) => {
 		admin(c);
@@ -3241,11 +3532,13 @@ function createApp(db, opts) {
 		labs("me");
 		const u = me(c);
 		contactLimit.check(c.ip);
+		contactUserLimit.check(c.user?.id ?? c.ip);
 		const kind = INQUIRY_KINDS.includes(c.body.kind) ? c.body.kind : "";
 		const message = cleanText(c.body.message, 1e3);
 		if (!kind) throw new HttpError(400, "무엇에 대한 문의인지 골라 주세요.");
 		if (message.length < 5) throw new HttpError(400, "문의 내용을 조금 더 적어 주세요.");
 		contactLimit.hit(c.ip);
+		contactUserLimit.hit(c.user?.id ?? c.ip);
 		run("INSERT INTO inquiries (id, user_id, nickname, kind, message, created_at) VALUES (?, ?, ?, ?, ?, ?)", newId(), u.id, u.nickname, kind, message, now());
 	});
 	on("GET", "/me/inquiries", (c) => {
@@ -3296,9 +3589,7 @@ function createApp(db, opts) {
 		run("UPDATE inquiries SET status = '대장으로 옮김', done_at = ? WHERE id = ?", now(), c.params.id);
 		return { id };
 	});
-	on("GET", "/admin/diagnose", (c) => {
-		labs("ops");
-		admin(c);
+	const diagnoseList = () => {
 		const s = site();
 		const files = listBackups(autoDir);
 		const keep = keepNow();
@@ -3347,11 +3638,91 @@ function createApp(db, opts) {
 				detail: s.operator?.name && s.operator.contact ? `${s.operator.name} · ${s.operator.contact}` : "약관 · 처리방침에 들어갈 운영 기관 · 문의처 이메일을 ‘사이트 설정’ 에서 정해 주세요."
 			},
 			{
+				name: "마지막 자동 백업",
+				ok: !one("SELECT value FROM meta WHERE key = 'last_backup_error'"),
+				detail: one("SELECT value FROM meta WHERE key = 'last_backup_error'")?.value ? `실패했어요 — ${one("SELECT value FROM meta WHERE key = 'last_backup_error'").value}` : "마지막 손질 · 백업이 잘 끝났어요."
+			},
+			{
+				name: "약관 · 처리방침 시행일",
+				ok: !s.policyDate || s.policyDate === "2026-12-05",
+				detail: !s.policyDate ? `문서 기본값 ${POLICY_DATE_ISO} 를 써요.` : s.policyDate === "2026-12-05" ? `${s.policyDate} — 문서와 같아요.` : `‘사이트 설정’ 의 시행일은 ${s.policyDate}, 약관 문서는 ${POLICY_DATE_ISO} 예요. 둘을 맞춰 주세요.`
+			},
+			{
 				name: "서버 종류",
 				ok: true,
 				detail: opts.devServer ? "개발 테스트 서버예요 (실험 기능 모두 켜짐 · DB 초기화 있음)." : "정식 서버예요."
 			}
 		];
+	};
+	on("GET", "/admin/diagnose", (c) => {
+		labs("ops");
+		admin(c);
+		return diagnoseList();
+	});
+	const logKeepDays = () => Math.min(365, Math.max(30, +(one("SELECT value FROM meta WHERE key = 'log_keep_days'")?.value ?? 90) || 90));
+	on("PUT", "/admin/log-keep", (c) => {
+		labs("ops");
+		admin(c);
+		const days = Math.min(365, Math.max(30, int(c.body.days) || 90));
+		run("INSERT INTO meta (key, value) VALUES ('log_keep_days', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", String(days));
+		return { days };
+	});
+	on("GET", "/admin/log-keep", (c) => {
+		labs("ops");
+		admin(c);
+		return { days: logKeepDays() };
+	});
+	const dailyJobs = () => {
+		try {
+			const cut = (/* @__PURE__ */ new Date(Date.now() - logKeepDays() * 24 * HOUR)).toISOString();
+			run("DELETE FROM admin_logins WHERE at < ?", cut);
+			run("DELETE FROM error_log WHERE at < ?", cut);
+			if (!autoDir) return;
+			mkdirSync(autoDir, { recursive: true });
+			const day = new Date(Date.now() + 9 * HOUR).toISOString().slice(0, 10);
+			const file = join(autoDir, `diagnose-${day}.json`);
+			if (!existsSync(file)) writeFileSync(file, JSON.stringify({
+				at: now(),
+				node: process.version,
+				checks: diagnoseList()
+			}, null, 2));
+			readdirSync(autoDir).filter((f) => /^diagnose-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().reverse().slice(30).forEach((f) => rmSync(join(autoDir, f), { force: true }));
+		} catch (e) {
+			console.error("[손질] 진단 파일 · 기록 정리 실패", e);
+		}
+	};
+	setTimeout(dailyJobs, 9e4).unref();
+	setInterval(dailyJobs, HOUR).unref();
+	on("POST", "/admin/restore-rehearsal", (c) => {
+		labs("ops");
+		admin(c);
+		const latest = listBackups(autoDir)[0];
+		if (!autoDir || !latest) throw new HttpError(400, "아직 자동 백업이 없어요.");
+		const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+		const bk = new DatabaseSync(join(autoDir, latest.name + ".db"), { readOnly: true });
+		try {
+			const integrity = bk.prepare("PRAGMA integrity_check").get().integrity_check;
+			const tables = all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map((t) => {
+				let backup = -1;
+				try {
+					backup = bk.prepare(`SELECT COUNT(*) AS n FROM "${t.name}"`).get().n;
+				} catch {}
+				return {
+					name: t.name,
+					live: one(`SELECT COUNT(*) AS n FROM "${t.name}"`).n,
+					backup
+				};
+			});
+			return {
+				file: latest.name + ".db",
+				at: latest.at,
+				integrity,
+				ok: integrity === "ok",
+				tables
+			};
+		} finally {
+			bk.close();
+		}
 	});
 	on("GET", "/admin/db-check", (c) => {
 		labs("ops");
@@ -3396,7 +3767,8 @@ function createApp(db, opts) {
 					tag: str(j.tag_name, 40),
 					name: str(j.name, 100),
 					url: str(j.html_url, 300),
-					publishedAt: str(j.published_at, 40)
+					publishedAt: str(j.published_at, 40),
+					body: str(j.body, 4e3).split("\n").filter((l) => l.trim()).slice(0, 8).join("\n")
 				} : null
 			};
 		} catch {
@@ -3438,7 +3810,8 @@ function createApp(db, opts) {
 			const m = req.method !== "GET" && !cspReport && !path.startsWith("/admin") && path !== "/auth/logout" ? maintenance() : null;
 			if (m?.on) throw new HttpError(503, m.message ? `지금은 점검 중이에요: ${m.message}` : "지금은 점검 중이에요. 잠시 뒤에 다시 저장해 주세요.");
 			if (req.method !== "GET" && !cspReport && (req.headers["x-requested-with"] !== "geuryeobom" || !(rawBody ? type === "application/octet-stream" : type.startsWith("application/json")))) throw new HttpError(403, "허용되지 않은 요청이에요.");
-			const ip = String(req.headers["x-real-ip"] ?? req.socket.remoteAddress ?? "");
+			const sock = String(req.socket.remoteAddress ?? "");
+			const ip = /^(::1$|127\.|::ffff:127\.|10\.|::ffff:10\.|192\.168\.|::ffff:192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::ffff:172\.(1[6-9]|2\d|3[01])\.|fd)/.test(sock) && req.headers["x-real-ip"] ? String(req.headers["x-real-ip"]) : sock;
 			const body = req.method === "GET" || rawBody ? {} : await readJson(req);
 			const result = await route[2]({
 				req,
@@ -3496,8 +3869,12 @@ var tidy = () => {
 	try {
 		const f = maintain(db, autoDir, backupKeepOf(db, config.backupKeep), /* @__PURE__ */ new Date(), backupDir2Of(db) || null);
 		if (f) console.log(`[손질] 자동 백업 ${f}`);
+		db.prepare("DELETE FROM meta WHERE key = 'last_backup_error'").run();
 	} catch (e) {
 		console.error("[손질] 실패", e);
+		try {
+			db.prepare("INSERT INTO meta (key, value) VALUES ('last_backup_error', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`${(/* @__PURE__ */ new Date()).toISOString()} ${String(e).slice(0, 200)}`);
+		} catch {}
 	}
 };
 setTimeout(tidy, 6e4).unref();

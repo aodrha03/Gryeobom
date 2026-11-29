@@ -6,8 +6,19 @@ import { useLabs } from '../labs'
 import { Md } from '../md'
 
 /** 문서 시행일. 내용을 바꾸면 이 날짜와 CHANGELOG 를 함께 고친다. */
-export const POLICY_DATE = '2026년 11월 27일'
+export const POLICY_DATE = '2026년 12월 5일'
 const TBD = '정식 운영 전 정해질 예정이에요'
+
+/** 밖에 둔 약관 주소: http(s) 이고 지금 화면과 다를 때만 돌려준다 (잘못 넣어 제자리에서 맴돌지 않게) */
+export function outUrl(u: string | undefined, here: string): string | null {
+  if (!u || !/^https?:\/\//i.test(u)) return null
+  try {
+    const a = new URL(u), b = new URL(here)
+    return a.origin === b.origin && a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '') ? null : a.href
+  } catch {
+    return null
+  }
+}
 
 function useOperator() {
   const [op, setOp] = useState<Operator | null>(null)
@@ -29,13 +40,21 @@ function usePolicyDate() {
   return d
 }
 
-function Doc({ eyebrow, title, sections }: { eyebrow: string; title: string; sections: [string, ReactNode][] }) {
+function Doc({ eyebrow, title, sections, urlKey }: { eyebrow: string; title: string; sections: [string, ReactNode][]; urlKey: 'termsUrl' | 'privacyUrl' }) {
   const policyDate = usePolicyDate()
   const op = useOperator()
   const [change, setChange] = useState<{ summary: string; at: string } | null>(null)
+  const [more, setMore] = useState(false) // 1.3.2: 바뀐 점이 길면 접힌 채로
+  const [sample, setSample] = useState(false) // 밖에 둔 문서 주소가 없을 때만: 이 화면은 예시본
   useEffect(() => {
-    siteConfig().then((c) => setChange(c.termsChange ?? null))
-  }, [])
+    siteConfig().then((c) => {
+      setChange(c.termsChange ?? null)
+      // 운영자가 약관을 다른 곳에 뒀으면 그리로 (http(s) 만, 자기 자신으로는 넘기지 않는다)
+      const u = outUrl(c[urlKey], location.href)
+      if (u) location.replace(u)
+      else setSample(true)
+    })
+  }, [urlKey])
   return (
     <article className="container page legal">
       <header className="page-head">
@@ -45,13 +64,15 @@ function Doc({ eyebrow, title, sections }: { eyebrow: string; title: string; sec
           <p className="muted small">시행일 {policyDate}</p>
         </div>
       </header>
+      {sample && <p className="demo-note" role="note"><strong>이 문서는 예시본이에요.</strong> 그려봄에 함께 들어 있는 틀이며, 이 사이트를 운영하는 곳은 자기 서비스에 맞는 이용약관 · 개인정보 처리방침을 따로 마련해야 해요. 예시본을 그대로 써서 생긴 문제의 책임은 이 사이트를 운영하는 곳에 있고, 그려봄을 만든 Team HATILITY · 개발자 · 하남시청소년수련관은 책임지지 않아요.</p>}
       {/* 운영 기관 · 문의처를 아직 정하지 않았을 때만 */}
       {!(op?.name && op?.contact) && <p className="demo-note">운영 기관 · 문의처가 아직 정해지지 않았어요. 운영자는 서비스를 열기 전에 관리자 화면 ‘사이트 설정’에서 정해 주세요.</p>}
       {/* 긴 문서를 다 읽지 않아도: 최근에 바뀐 점을 맨 위에 (다시 동의를 받을 때 회원에게 보여 준 같은 글) */}
       {change && (
         <section className="legal-change" aria-label="최근에 바뀐 점">
           <p className="legal-change-head"><strong>최근에 바뀐 점</strong><span className="muted small"> · {change.at.slice(0, 10).replace(/-/g, '. ')}.</span></p>
-          <Md className="legal-change-body" text={change.summary} />
+          <Md className={`legal-change-body${change.summary.length > 600 && !more ? ' is-clamp' : ''}`} text={change.summary} />
+          {change.summary.length > 600 && !more && <button type="button" className="btn btn-text btn-sm legal-change-more" onClick={() => setMore(true)}>더 보기 ▾</button>}
         </section>
       )}
       <nav className="legal-toc card" aria-label="목차">
@@ -86,6 +107,7 @@ export function Terms() {
   const operator = op?.name || `운영 기관(${TBD})`
   return (
     <Doc
+      urlKey="termsUrl"
       eyebrow="TERMS"
       title="그려봄 이용약관"
       sections={[
@@ -188,7 +210,10 @@ export function Terms() {
         )],
         ['제12조 책임의 제한', (
           <ul key="12">
+            <li>운영자는 서비스를 무료로, 있는 그대로 제공합니다.</li>
             <li>운영자는 고의 또는 중대한 과실이 없는 한, 천재지변 · 이용자의 기기 문제 등으로 생긴 손해에 책임을 지지 않습니다.</li>
+            {/* 1.4.0: 보호 조치를 했는데도 생긴 제3자의 불법 행위 · 장애 (개인정보 책임은 법대로) */}
+            <li>운영자가 개인정보 처리방침에 적은 보호 조치를 했는데도 생긴 해킹 · 악성 프로그램 · 서비스 거부 공격 등 제3자의 불법 행위나 정전 · 통신 장애 · 장비 고장으로 생긴 손해는, 운영자에게 고의 또는 중대한 과실이 없는 한 책임을 지지 않습니다. 다만 개인정보에 관한 책임은 관련 법령에 따릅니다.</li>
             <li>로그인하지 않고 기기에만 저장한 기록은 브라우저 데이터를 지우면 사라질 수 있으며, 운영자가 되살릴 수 없습니다.</li>
           </ul>
         )],
@@ -210,6 +235,7 @@ export function Privacy() {
   const operator = op?.name || `운영 기관(${TBD})`
   return (
     <Doc
+      urlKey="privacyUrl"
       eyebrow="PRIVACY"
       title="그려봄 개인정보 처리방침"
       sections={[
@@ -301,6 +327,8 @@ export function Privacy() {
             {labs && <li>로그인 실패 · 지나치게 많은 요청으로 잠시 막힌 IP · 계정(이름은 되돌릴 수 없는 변환값)은 서버 메모리에만 최대 하루 머물고 저장하지 않으며, 운영자는 여럿이 함께 쓰는 IP 처럼 잘못 막힌 것을 풀 수 있습니다. 서버 상태 화면의 응답 시간에는 누가 보낸 요청인지 남기지 않습니다.</li>}
             <li>앞단 프록시가 전달한 접속 IP 는 운영자가 미리 정한 프록시에서 온 것만 믿어, IP 를 꾸며 보내 시도 제한을 피하지 못하게 합니다.</li>
             <li>다른 사이트에서 보낸 요청을 막고, 보안 헤더(CSP 등)를 적용합니다.</li>
+            {/* 1.4.0: 유출을 알았을 때 */}
+            <li>개인정보가 유출된 것을 알게 되면 72시간 안에 서비스 화면의 공지 등으로 해당 이용자에게 알리고, 법령이 정한 경우 개인정보보호위원회 또는 한국인터넷진흥원(KISA)에 신고합니다.</li>
           </ul>
         )],
         ['11. 문의처', (

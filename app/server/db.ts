@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, renameSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
 // Node 24 내장 SQLite. import 대신 getBuiltinModule을 쓰는 건 번들러(vite)가 node:sqlite를 몰라서다.
@@ -248,12 +248,39 @@ export function openDb(file: string): Db {
   if (!circleCols3.some((c) => c.name === 'prompts')) db.exec("ALTER TABLE circles ADD COLUMN prompts TEXT NOT NULL DEFAULT ''")
   // 1.3.0: 이 모임에서 안 쓰기로 끈 것 (JSON 배열: 'news' 모임 소식 · 'events' 다가오는 활동)
   if (!circleCols3.some((c) => c.name === 'hidden')) db.exec("ALTER TABLE circles ADD COLUMN hidden TEXT NOT NULL DEFAULT ''")
+  // 1.3.2: 모임 소식 예약(이 날부터 보임 YYYY-MM-DD · 비면 바로) · 이번 주 활동(선 하나 활동 key)
+  if (!circleCols3.some((c) => c.name === 'news_from')) db.exec("ALTER TABLE circles ADD COLUMN news_from TEXT NOT NULL DEFAULT ''")
+  if (!circleCols3.some((c) => c.name === 'task')) db.exec("ALTER TABLE circles ADD COLUMN task TEXT NOT NULL DEFAULT ''")
   const colsOf = (t: string) => (db.prepare(`SELECT name FROM pragma_table_info('${t}')`).all() as { name: string }[]).map((c) => c.name)
   if (!colsOf('admin_sessions').includes('who')) db.exec("ALTER TABLE admin_sessions ADD COLUMN who TEXT NOT NULL DEFAULT ''")
   if (!colsOf('admin_sessions').includes('role')) db.exec("ALTER TABLE admin_sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'owner'")
   if (!colsOf('admin_logins').includes('who')) db.exec("ALTER TABLE admin_logins ADD COLUMN who TEXT NOT NULL DEFAULT ''")
   // 1.3.0 로그인 하나로: 어느 그려봄 계정으로 관리자 확인을 했는지 (별명 · 계정 id)
   if (!colsOf('admin_logins').includes('user_nick')) db.exec("ALTER TABLE admin_logins ADD COLUMN user_nick TEXT NOT NULL DEFAULT ''")
+  // 1.3.2 편의 묶음: 활동 미루기(이 날부터) · 보기 설정(계정) · 동아리 로고 · 초대 만료 · 모임장 메모 · 연결 기록 · 관리자 비밀번호 바꾼 날
+  if (!colsOf('circles').includes('task_from')) db.exec("ALTER TABLE circles ADD COLUMN task_from TEXT NOT NULL DEFAULT ''")
+  if (!colsOf('users').includes('view')) db.exec("ALTER TABLE users ADD COLUMN view TEXT NOT NULL DEFAULT ''")
+  if (!colsOf('orgs').includes('logo')) db.exec("ALTER TABLE orgs ADD COLUMN logo TEXT NOT NULL DEFAULT ''")
+  if (!colsOf('orgs').includes('invite_until')) db.exec("ALTER TABLE orgs ADD COLUMN invite_until TEXT NOT NULL DEFAULT ''")
+  if (!colsOf('orgs').includes('notes')) db.exec("ALTER TABLE orgs ADD COLUMN notes TEXT NOT NULL DEFAULT '{}'")
+  if (!colsOf('orgs').includes('linked')) db.exec("ALTER TABLE orgs ADD COLUMN linked TEXT NOT NULL DEFAULT '{}'")
+  db.exec(`
+    -- 1.3.2: 모임 끝낼 때 회원이 남기는 한 줄 소감 (모임장만 본다)
+    CREATE TABLE IF NOT EXISTS group_notes (
+      circle_id TEXT NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      at TEXT NOT NULL,
+      PRIMARY KEY (circle_id, user_id)
+    );
+    -- 1.3.2: 사이트 설정 변경 이력 (누가 언제 무엇을)
+    CREATE TABLE IF NOT EXISTS settings_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at TEXT NOT NULL,
+      who TEXT NOT NULL DEFAULT '',
+      diff TEXT NOT NULL
+    );
+  `)
   if (!colsOf('admin_logins').includes('user_id')) db.exec("ALTER TABLE admin_logins ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")
   if (!colsOf('admin_audit').includes('who')) db.exec("ALTER TABLE admin_audit ADD COLUMN who TEXT NOT NULL DEFAULT ''")
   // 실험(1.3.0 로그인 하나로): 관리자로 연결된 사람 계정 · 관리자 확인을 한 사람 계정
@@ -340,6 +367,8 @@ export function openDb(file: string): Db {
   `)
   // 1.3.0 로그인 하나로: 더 둔 관리자 계정은 처음 그 아이디로 확인한 그려봄 계정에 묶인다
   if (!colsOf('admin_accounts').includes('user_id')) db.exec("ALTER TABLE admin_accounts ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")
+  // 1.3.2: 관리자 비밀번호를 마지막으로 바꾼 날 (admin_accounts 표가 만들어진 뒤에)
+  if (!colsOf('admin_accounts').includes('pw_changed_at')) db.exec("ALTER TABLE admin_accounts ADD COLUMN pw_changed_at TEXT NOT NULL DEFAULT ''")
   return db
 }
 
@@ -361,7 +390,10 @@ export function maintain(db: Db, folder: string | null, keep: number, now = new 
   mkdirSync(folder, { recursive: true })
   const k = new Date(now.getTime() + 9 * 3600_000).toISOString()
   const file = join(folder, `auto-${k.slice(0, 10)}-${k.slice(11, 13)}.db`)
-  if (!existsSync(file)) db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`)
+  if (!existsSync(file)) { // 1.3.2 점검: 쓰다 만 파일이 백업으로 남지 않게 임시 이름으로 만들고 바꾼다
+    const tmp = file + '.tmp'; rmSync(tmp, { force: true })
+    db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`); renameSync(tmp, file)
+  }
   // 1.3.0: 다른 폴더(외장 디스크 · 동기화 폴더)에도 한 벌 — 복사가 안 돼도 본 백업은 그대로
   if (copyTo) {
     try { mkdirSync(copyTo, { recursive: true }); if (!existsSync(join(copyTo, basename(file)))) copyFileSync(file, join(copyTo, basename(file))) } catch (e) { console.error('[손질] 외부 폴더 복사 실패', copyTo, e) }
@@ -394,5 +426,5 @@ export function listBackups(folder: string | null) {
 export function storageOf(db: Db, folder: string | null) {
   const page = db.prepare('SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()').get() as { n: number }
   const files = folder && existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith('.db')).sort() : []
-  return { db: page.n, backups: files.length, backupBytes: files.reduce((n, f) => n + statSync(join(folder!, f)).size, 0), latest: files.at(-1) ?? null }
+  return { db: page.n, backups: files.length, backupBytes: files.reduce((n, f) => n + statSync(join(folder!, f)).size, 0), latest: files.at(-1) ?? null, latestAt: files.length ? statSync(join(folder!, files.at(-1)!)).mtime.toISOString() : null }
 }

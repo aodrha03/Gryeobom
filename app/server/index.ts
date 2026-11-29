@@ -40,8 +40,10 @@ const tidy = () => {
   try {
     const f = maintain(db, autoDir, backupKeepOf(db, config.backupKeep), new Date(), backupDir2Of(db) || null)
     if (f) console.log(`[손질] 자동 백업 ${f}`)
+    db.prepare("DELETE FROM meta WHERE key = 'last_backup_error'").run()
   } catch (e) {
     console.error('[손질] 실패', e)
+    try { db.prepare("INSERT INTO meta (key, value) VALUES ('last_backup_error', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`${new Date().toISOString()} ${String(e).slice(0, 200)}`) } catch { /* 기록도 못 하면 로그만 */ }
   }
 }
 setTimeout(tidy, 60_000).unref()

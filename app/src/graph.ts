@@ -1,4 +1,4 @@
-import type { GraphPoint, TimeScale } from './types'
+import type { GraphPoint, SegShape, TimeScale } from './types'
 import { sortEntries } from './store'
 import { rangeLabel, timeLabel } from './content'
 
@@ -19,6 +19,23 @@ export function smoothPath(pts: Pt[]): string {
   for (let i = 0; i < n - 1; i++) {
     const p1 = pts[i], p2 = pts[i + 1], h = (p2.x - p1.x) / 3
     out += ` C${f(p1.x + h)},${f(p1.y + m[i] * h)} ${f(p2.x - h)},${f(p2.y - m[i + 1] * h)} ${f(p2.x)},${f(p2.y)}`
+  }
+  return out
+}
+
+/**
+ * 선 모양 (1.3.2): 점마다 ‘여기서부터 어떤 선’(kinds[i] = i번째 점에서 다음 점까지).
+ * 모두 부드럽게면 지금까지의 monotone 곡선 그대로. 곧게는 L, 계단은 H → V, 섞이면 구간마다 (곡선 구간은 가운데 조절점 곡선).
+ */
+export function linePath(pts: Pt[], kinds?: (SegShape | undefined)[]): string {
+  if (pts.length < 2) return ''
+  const ks = pts.map((_, i) => kinds?.[i] ?? 'curve')
+  if (ks.every((k) => k === 'curve')) return smoothPath(pts)
+  const f = (n: number) => n.toFixed(1)
+  let out = `M${f(pts[0].x)},${f(pts[0].y)}`
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1], m = (a.x + b.x) / 2
+    out += ks[i] === 'straight' ? ` L${f(b.x)},${f(b.y)}` : ks[i] === 'step' ? ` H${f(b.x)} V${f(b.y)}` : ` C${f(m)},${f(a.y)} ${f(m)},${f(b.y)} ${f(b.x)},${f(b.y)}`
   }
   return out
 }
@@ -182,7 +199,7 @@ export async function exportImage(opts: {
   const xy = spreadSameTime(pts.map((p) => ({ x: sx(f, p.timePoint), y: sy(f, p.emotionScore) })), 24, f.l, W - f.r)
   if (xy.length > 1) {
     ctx.strokeStyle = opts.color ?? '#E8A89A'; ctx.lineWidth = 5; ctx.lineCap = 'round'
-    ctx.stroke(new Path2D(smoothPath(xy)))
+    ctx.stroke(new Path2D(linePath(xy, pts.map((p) => p.shapeFrom))))
   }
   xy.forEach((p) => {
     ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = opts.color ?? '#D99082'; ctx.lineWidth = 3
@@ -391,7 +408,7 @@ function drawStoryCard(opts: StoryOpts, k: number, canvas?: HTMLCanvasElement): 
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, reveal, H); ctx.clip()
   if (xy.length > 1) {
     ctx.strokeStyle = opts.color ?? '#E8A89A'; ctx.lineWidth = 7; ctx.lineCap = 'round'
-    ctx.stroke(new Path2D(smoothPath(xy)))
+    ctx.stroke(new Path2D(linePath(xy, pts.map((p) => p.shapeFrom))))
   }
   ctx.restore()
   xy.filter((p) => p.x <= reveal).forEach((p) => {
@@ -499,7 +516,7 @@ function drawYearCard(opts: YearOpts, k: number, canvas?: HTMLCanvasElement): HT
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, reveal, H); ctx.clip()
   if (xy.length > 1) {
     ctx.strokeStyle = color; ctx.lineWidth = 6; ctx.lineCap = 'round'
-    ctx.stroke(new Path2D(smoothPath(xy)))
+    ctx.stroke(new Path2D(linePath(xy, pts.map((p) => p.shapeFrom))))
   }
   ctx.restore()
   xy.filter((p) => p.x <= reveal).forEach((p) => {
